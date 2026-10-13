@@ -129,3 +129,64 @@ def test_text_of_shapes():
     assert _text_of({"messages": [SimpleNamespace(content="b")]}) == "b"
     assert _text_of([1, SimpleNamespace(response="c")]) == "c"
     assert _text_of("plain") == "plain"
+
+
+# --------------------------------------------------- SDKs with their own runners
+
+class AssistantMessage:
+    def __init__(self, text):
+        self.content = [SimpleNamespace(text=text)]
+
+
+class ResultMessage:
+    result = None
+
+
+class FakeClaudeClient:
+    """The Claude Agent SDK client shape: connect, query, then stream replies."""
+    def __init__(self):
+        self.asked = []
+
+    async def connect(self):
+        return None
+
+    async def query(self, prompt):
+        self.asked.append(prompt)
+
+    async def receive_response(self):
+        yield AssistantMessage("cl-answer")
+        yield ResultMessage()
+FakeClaudeClient.__module__ = "claude_agent_sdk.client"
+
+
+class FakeOpenAIAgent:
+    name = "triage"
+FakeOpenAIAgent.__module__ = "agents.agent"
+
+
+def test_claude_agent_sdk_client(tmp_path):
+    client = FakeClaudeClient()
+    assert detect(client) == "claude_agent_sdk"
+    agent = brevet.wrap(client, workdir=tmp_path / ".brevet")
+    result = agent.run("hello")
+    assert result.output == "cl-answer" and client.asked[-1].endswith("hello")
+    assert [step["step"] for step in result.trace] == ["AssistantMessage", "ResultMessage"]
+
+
+def test_openai_agents_sdk_runs_through_its_runner(tmp_path, monkeypatch):
+    calls = []
+
+    class Runner:
+        @staticmethod
+        def run_sync(agent, task):
+            calls.append((agent, task))
+            return SimpleNamespace(final_output="oa-answer",
+                                   new_items=[SimpleNamespace(), SimpleNamespace()])
+
+    monkeypatch.setitem(__import__("sys").modules, "agents", SimpleNamespace(Runner=Runner))
+    target = FakeOpenAIAgent()
+    assert detect(target) == "openai_agents"
+    agent = brevet.wrap(target, workdir=tmp_path / ".brevet")
+    result = agent.run("hello")
+    assert result.output == "oa-answer" and calls[-1][0] is target
+    assert len(result.trace) == 2

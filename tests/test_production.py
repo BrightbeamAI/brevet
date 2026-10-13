@@ -1244,3 +1244,44 @@ def test_a_duplicate_copy_is_recalled_without_recalling_its_content(tmp_path):
     with pytest.raises(ValueError, match="not a duplicate"):
         agent.recall(rule, reason="the last copy", issued_by="human:qa@x",
                      reason_class="duplicate")
+
+
+def test_the_broker_reaches_claude_agent_sdk_and_autogen_tools(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    @dataclasses.dataclass
+    class HookMatcher:  # the Claude Agent SDK shape
+        matcher: object = None
+        hooks: list = dataclasses.field(default_factory=list)
+
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", SimpleNamespace(HookMatcher=HookMatcher))
+    manifest = AgentManifest(agent="a", bindings={"tools": {"read": ["Read", "lookup"],
+                                                            "act": ["Bash"]}},
+                             release={"channel": "shadow"})
+    broker = broker_mod.ToolBroker(lambda: manifest, None)
+
+    def own_hook(input_data, tool_use_id, context):
+        return {}
+    options = SimpleNamespace(hooks={"PreToolUse": [HookMatcher(matcher="Edit", hooks=[own_hook])]})
+    client = SimpleNamespace(options=options)
+    broker_mod.install(client, broker)
+    broker_mod.install(client, broker)  # a second install adds no second hook
+    matchers = options.hooks["PreToolUse"]
+    assert len(matchers) == 2 and matchers[1].hooks == [own_hook]
+    hook = matchers[0].hooks[0]
+    assert asyncio.run(hook({"tool_name": "Read", "tool_input": {}}, "t1", None)) == {}
+    refused = asyncio.run(hook({"tool_name": "Bash", "tool_input": {}}, "t2", None))
+    assert refused["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "shadow" in refused["hookSpecificOutput"]["permissionDecisionReason"]
+
+    class FunctionTool:  # the AutoGen shape: the callable lives in _func
+        def __init__(self, name, func):
+            self.name, self._func = name, func
+
+    bench = SimpleNamespace(_tools=[FunctionTool("lookup", lambda q: f"found {q}"),
+                                    FunctionTool("wipe", lambda: "wiped")])
+    autogen_agent = SimpleNamespace(_workbench=[bench])
+    broker_mod.install(autogen_agent, broker)
+    assert bench._tools[0]._func("x") == "found x"
+    assert "Refused by Brevet" in bench._tools[1]._func()
