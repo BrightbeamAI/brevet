@@ -1,27 +1,23 @@
 <p align="center">
-  <a href="https://github.com/BrightbeamAI">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brightbeam-logo-dark.svg">
-      <img src="docs/assets/brightbeam-logo-light.svg" alt="Brightbeam" width="220">
-    </picture>
-  </a>
+  <img src="docs/assets/brevet-banner.svg" alt="Brevet by Brightbeam Applied Research. Govern how your agents evolve. Change control for what AI agents learn." width="100%">
 </p>
 
-<h1 align="center">Brevet: Change Control for What AI Agents Learn</h1>
-
-<p align="center"><b>A governed evolution loop that makes agent learning promotable,
-auditable, and revocable.</b></p>
+<p align="center">
+  <a href="https://brightbeam.works/brevet/"><b>Website</b></a> ·
+  <a href="ABOUT.md"><b>Documentation</b></a> ·
+  <a href="https://brightbeam.works/brevet/resources/brevet-change-control-preprint.pdf"><b>Paper</b></a> ·
+  <a href="https://pypi.org/project/brevet/"><b>PyPI</b></a> ·
+  <a href="https://github.com/BrightbeamAI/chap"><b>CHAP</b></a>
+</p>
 
 <p align="center">
-  <a href="https://pypi.org/project/brevet/"><img src="https://img.shields.io/pypi/v/brevet.svg" alt="PyPI version"></a>
-  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.10%2B-blue.svg" alt="Python 3.10+"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-green.svg" alt="License: Apache-2.0"></a>
-  <a href="https://github.com/BrightbeamAI/chap"><img src="https://img.shields.io/badge/CHAP-compatible-EA4700.svg" alt="CHAP-compatible"></a>
+  <a href="https://pypi.org/project/brevet/"><img src="https://img.shields.io/pypi/v/brevet?color=EA4700" alt="PyPI version"></a>
+  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.10%2B-1f6feb" alt="Python 3.10+"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2ea043" alt="License: Apache-2.0"></a>
+  <a href="https://github.com/BrightbeamAI/chap"><img src="https://img.shields.io/badge/CHAP-compatible-282829" alt="CHAP-compatible"></a>
 </p>
 
 <!-- mcp-name: io.github.BrightbeamAI/brevet -->
-
----
 
 AI agents now change their own behaviour while they work. They save memories,
 write themselves new skills and edit their own instructions. Many of these
