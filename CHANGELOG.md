@@ -16,8 +16,22 @@
   asks for deltas on trial and production; its weekly digest relays only new
   CHAP audit entries.
 
+### Added
+
+- `ingest(..., create_ids=...)`: the task id each `task.create` made, per
+  workspace and keyed by the entry's `seq`, for callers that know it (for
+  example from the coordinator's task list). CHAP's audit log does not record
+  it, and without it a create is bound to the next task completed.
+- CHAP ingest binds a `task.create` exactly when its audit entry records the
+  task it made (`task_id`, or `outcome.task_id`), for coordinators that do.
+
 ### Fixed
 
+- CHAP ingest skips Brevet's own anchor records (`brevet.anchor` tasks from
+  a `chap:` anchor target). They are never completed, so each one shifted the
+  first-in, first-out binding of every later task and filed verdicts under the
+  wrong task and family whenever a workspace was anchored to the coordinator
+  it imports from.
 - A CHAP sink holding the same audit entries twice is read once, so a
   repeated relay neither fails the chain check nor files an override under
   the wrong task.
