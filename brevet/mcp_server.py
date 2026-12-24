@@ -67,7 +67,6 @@ from brevet.approvals import (
 )
 from brevet.canonical import Signer
 from brevet.chap_bridge import dispatcher_from_ref
-from brevet.consent import allowed as consent_allowed
 from brevet.delta import dream_cycle
 from brevet.evidence import harvest_override
 from brevet.harness import inventory, unmatched_patterns
@@ -439,9 +438,7 @@ def build_server(workdir: str | None = None, manifest_path: str | None = None) -
         new is added, from the overrides the manifest's consent scope allows.
         Candidates have no authority until a human or mission group promotes
         them."""
-        ledger = _ledger()
-        return json.dumps(dream_cycle(ledger, _store(),
-                                      consent=consent_allowed(_manifest(), ledger)))
+        return json.dumps(dream_cycle(_ledger(), _store(), manifest=_manifest()))
 
     @mcp.tool(annotations=_READ_ONLY)
     @_tool

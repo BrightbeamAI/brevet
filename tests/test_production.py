@@ -26,6 +26,7 @@ from brevet.approvals import (
     use_ssh_key,
 )
 from brevet.canonical import chain_hash
+from brevet.delta import dream_cycle
 from brevet.ledger import GENESIS, Ledger
 from brevet.lifecycle import CapabilityStore
 from brevet.models import AgentManifest, CapabilitiesLock
@@ -805,15 +806,14 @@ def test_mined_rules_reach_an_agent_given_only_its_task_family(tmp_path):
         seen.append(len(context["brevet"]["rules"]))
         return "severity: major" if context["brevet"]["rules"] else "severity: minor"
 
-    agent = _workspace(tmp_path, target=reads_rules, extra={
-        "cognitive_core": {"model_policy": {"local_default": "ollama:gemma4:12b"}}})
+    agent = _workspace(tmp_path, target=reads_rules)
     for i in range(4):
         r = agent.run(f"pump {i} vibration during cleaning", task_family="triage")
         agent.record_final(r.task_id, "severity: major", participant="human:qa@x",
                            rationale="seal wear", tags=["vibration"])
-    agent.dream()
+    dream_cycle(agent.ledger, agent.store, model_family="gemma4")
     rule = next(c for c in agent.dawn() if c.kind.value == "prompt_rule")
-    assert rule.conditions.model_family  # stamped by the dream cycle
+    assert rule.conditions.model_family == "gemma4"  # which the agent does not state
     for cap in agent.dawn():
         agent.dawn(decide=(cap.capability_id, "promote"), approver="human:qa@x")
     before = agent.evaluate(baseline=True)
@@ -875,15 +875,15 @@ def test_eval_evidence_cannot_be_forged(tmp_path):
                 harness=agent.harness_inventory())
 
 
-def test_consent_compares_identities_without_case_and_starter_owners_name_nobody(tmp_path):
+def test_consent_compares_identities_without_case(tmp_path):
     from brevet.consent import allowed, normalise
     ledger = Ledger(tmp_path / "l.jsonl")
     assert normalise("Alice@Example.com") == normalise("human:alice@example.com")
-    starter = AgentManifest(agent="a", identity_policy={"owner": "human:unset@local"},
-                            runtime_safety={"dream": {"consent_scope": "consented_sources_only"}})
-    assert allowed(starter, ledger)("human:anyone@x")
+    manifest = AgentManifest(agent="a", identity_policy={"owner": "human:alice@example.com"},
+                             runtime_safety={"dream": {"consent_scope": "consented_sources_only"}})
+    assert allowed(manifest, ledger)("human:Alice@Example.com")
     ledger.append("brevet.consent", {"participant": "alice@example.com", "withdrawn": True})
-    assert not allowed(starter, ledger)("human:Alice@Example.com")
+    assert not allowed(manifest, ledger)("human:Alice@Example.com")
 
 
 # ------------------------------------------------------------- conditions in depth

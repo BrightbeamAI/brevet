@@ -569,30 +569,20 @@ class BrevetAgent:
 
     # ------------------------------------------------------------ dream
 
-    def dream(self) -> dict[str, int]:
+    def dream(self) -> dict[str, Any]:
         """Offline cycle: mine ``enacted ⊖ specified`` into Evidence-layer
-        candidates and compile the override-derived eval cases, from the
-        overrides of participants who consented. Only what is new is added,
-        so the cycle can run every night."""
-        model_family = (self.manifest.cognitive_core.get("model_policy", {})
-                        .get("local_default", "").split(":")[1:2] or [None])[0]
-        return dream_cycle(self.ledger, self.store, model_family=model_family,
-                           assist=self.assist,
-                           consent=consent_mod.allowed(self.manifest, self.ledger))
+        candidates and compile the override-derived eval cases, as the
+        manifest's ``runtime_safety.dream`` block allows. Only what is new is
+        added, so the cycle can run every night."""
+        return dream_cycle(self.ledger, self.store, assist=self.assist, manifest=self.manifest)
 
     def withdraw_consent(self, participant: str, *, issued_by: str,
                          reason: str = "") -> dict[str, Any]:
         """A participant withdraws consent: their overrides stop counting and
-        every capability built on them is recalled."""
-        out = consent_mod.record_withdrawal(self.ledger, self.store, participant,
-                                            issued_by=issued_by, reason=reason)
-        out["recalled"] = []
-        for cap_id in out["derived"]:
-            notice = self.recall(cap_id, reason=f"consent withdrawn by {out['participant']}",
-                                 issued_by=issued_by, reason_class="consent_withdrawn",
-                                 action="quarantine")
-            out["recalled"].append(notice.recall_id)
-        return out
+        every capability built on them is recalled, or its recall requested
+        where decisions are signed (``brevet.consent.withdraw``)."""
+        return consent_mod.withdraw(self.workdir, self.ledger, self.store, participant,
+                                    issued_by=issued_by, reason=reason)
 
     # -------------------------------------------------------------- dawn
 

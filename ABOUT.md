@@ -358,10 +358,9 @@ example from the first override to the recall. Running it prints:
 ```text
 1. Work and override: 4 overrides recorded from 5 drafts (1 draft accepted as it was).
 2. Dream: 1 candidate capability, Evidence layer (no authority yet):
-   In equipment_triage work involving 'vibration-during-cleaning', reviewers changed
-   the agent's decision 4 times. Their reason: Vibration during cleaning is an early
-   sign of seal wear. Proposed rule: when this situation applies, raise it explicitly
-   and follow the reviewers' decision.
+   In equipment_triage work tagged 'vibration-during-cleaning', reviewers changed the
+   agent's decision 4 times. Follow their decision when the same situation comes up.
+   Their reason: Vibration during cleaning is an early sign of seal wear.
 3. Dawn: rejected an approval from dream:nightly (machine identities cannot promote).
    Dawn: mission_group:quality_team promoted the rule and the 4 eval cases compiled with it to Advisory.
 4. Evals: 0/4 passed before, 4/4 after. Conservative gate: pass.

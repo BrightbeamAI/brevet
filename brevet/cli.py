@@ -44,7 +44,7 @@ from brevet.approvals import (
     verify_approvals,
 )
 from brevet.canonical import Signer
-from brevet.consent import record_withdrawal
+from brevet.consent import withdraw
 from brevet.delta import dream_cycle
 from brevet.harness import compare, inventory, load_lock, unmatched_patterns
 from brevet.ledger import Ledger
@@ -245,19 +245,20 @@ def dream(
 ) -> None:
     """The dream cycle: mine recurring overrides into candidates, with no authority until promoted."""
     from brevet.assist import from_name
-    from brevet.consent import allowed
     ledger, store, _ = _load(ensure_workdir(workdir))
     s = dream_cycle(ledger, store, model_family=model_family,
                     assist=from_name(assist, assist_model),
-                    consent=allowed(_manifest_if_any(manifest_path), ledger))
+                    manifest=_manifest_if_any(manifest_path))
     extra = f" {_plural(s['superseded'], 'older candidate')} superseded." if s["superseded"] else ""
     typer.echo(f"Dream: {_plural(s['overrides'], 'override')} mined into "
                f"{_plural(s['candidates'], 'new candidate')} and "
                f"{_plural(s['eval_cases'], 'new eval case')}, all at the Evidence layer "
                f"(no authority).{extra}")
-    if s.get("without_consent"):
+    if s["without_consent"]:
         typer.echo(f"{_plural(s['without_consent'], 'override')} left out: no consent from "
                    f"the participant (runtime_safety.dream).")
+    if s.get("note"):
+        typer.echo(f"{s['note'][0].upper()}{s['note'][1:]}.")
 
 
 @app.command()
@@ -795,21 +796,15 @@ def consent_withdraw(
     """Stop learning from a participant and recall every capability built on their overrides."""
     wd = _existing(workdir)
     ledger, store, _ = _load(wd)
-    out = record_withdrawal(ledger, store, participant, issued_by=issued_by, reason=reason)
-    typer.echo(f"Consent withdrawn for {out['participant']}: their {out['overrides']} "
-               f"override(s) no longer count.")
-    releases_ = [ReleaseRecord(**e["body"]) for e in ledger.read("brevet.release")]
-    for cap_id in out["derived"]:
-        why = f"consent withdrawn by {out['participant']}"
-        if _signing_required(wd):
-            req = request_recall(wd, store, cap_id, reason=why, issued_by=issued_by,
-                                 reason_class="consent_withdrawn", action="quarantine")
-            typer.echo(f"  recall of {cap_id} requested: brevet approve {req['request_id']}")
-            continue
-        notice = do_recall(store, ledger, cap_id, reason=why, reason_class="consent_withdrawn",
-                           severity="high", issued_by=issued_by, releases=releases_,
-                           action="quarantine")
-        typer.echo(f"  recalled {cap_id} ({notice.recall_id})")
+    out = withdraw(wd, ledger, store, participant, issued_by=issued_by, reason=reason)
+    typer.echo(f"Consent withdrawn for {out['participant']}: their "
+               f"{_plural(out['overrides'], 'override')} no longer count"
+               f"{'s' if out['overrides'] == 1 else ''}.")
+    for cap_id, recall_id in zip(out["derived"], out["recalled"]):
+        typer.echo(f"  recalled {cap_id} ({recall_id})")
+    if out["requested"]:
+        typer.echo(f"  {_plural(len(out['requested']), 'recall')} to sign: brevet approve "
+                   f"{' '.join(out['requested'])}")
 
 
 def main() -> None:
