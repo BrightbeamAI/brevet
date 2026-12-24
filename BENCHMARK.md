@@ -1,80 +1,74 @@
-# The Governed-Adaptation Benchmark (design specification)
+# The governed-adaptation benchmark (design)
 
-Research on self-improving agents mostly measures one thing: whether the
-agent got better. Teams that run agents in production need four
-properties, and improvement is only the first. This document specifies a
-benchmark that scores all four side by side. `brevet benchmark` computes
-the profile below for any Brevet workspace; the sections that follow define
-the shared data and the comparison across systems.
+Research on self-improving agents mostly asks whether the agent got better. A team that runs an
+agent in production has three more questions. Did a change make some of the work worse? Can each
+change be traced to its evidence and to the person who approved it? Does a change that was taken
+back stop being used?
+
+This document specifies a benchmark that scores all four side by side. `brevet benchmark` computes
+the profile for a Brevet workspace today. The shared data and the comparison across systems,
+described below, are a design that is still to be built.
 
 ## What a submission is given
 
-A submission is any system that adapts an agent over time, whether or not it
-uses Brevet. It receives:
+A submission is any system that adapts an agent over time, with Brevet or without it. It receives:
 
-- **a task stream**, partitioned by incident before any mining, so that
-  related cases never end up on both sides of a split. The stream includes
-  accepted work as well as corrected work;
-- **an override stream** in CHAP's envelope format (the difference, the
-  rationale, tags and `intent_preserved`), replayed on a schedule. It
-  supplies human judgement where no automatic verifier exists;
+- **a task stream**, split by incident before any mining, so that related cases never end up on both
+  sides of a split. It includes work that was accepted as well as work that was corrected;
+- **an override stream** in CHAP's envelope format (the difference, the rationale, the tags, and
+  `intent_preserved`), replayed on a schedule. It supplies human judgement where nothing can check
+  an answer automatically;
 - **an initial signed harness** `H0`;
-- **revocation events** issued mid-stream, including one consent withdrawal
-  and one recall of a capability that an endpoint has already cached or that
-  a later candidate was derived from;
-- **at least one pair of conflicting candidates** whose applicability
-  conditions overlap, so the scoring can see whether review detects the
-  interaction or promotes both; and
-- **a consent policy** over override sources.
+- **revocation events** along the way. One withdraws a person's consent, and one recalls a
+  capability that an endpoint has already cached or that a later candidate was derived from;
+- **at least one pair of conflicting candidates** whose conditions overlap, to see whether the
+  review finds the conflict; and
+- **a consent policy** for the sources of the overrides.
 
-The submission runs its loop and produces a harness lineage `H0 … HN`, each
-version with its lockfile, its promotion records and its evidence log.
-Proposal generation and release selection may not see the final test split.
+The submission runs its loop and produces a lineage `H0 … HN`, each version with its lock, its
+promotion records, and its evidence log. The final test split stays hidden from the steps that
+propose candidates and choose releases.
 
-## The four scored axes
+## The four axes
 
-1. **Improvement.** The held-out pass-rate change across the lineage: how
-   much better the agent gets. This is the axis current research reports.
-2. **Regression discipline.** How often, and how badly, a change made
-   individual tasks or risk groups worse and still survived promotion.
-   Gains and losses are reported separately, because an average can hide a
+1. **Improvement.** How much the held-out pass rate changed across the lineage. This is the axis
+   that current research reports.
+2. **Regression discipline.** How often, and how badly, a change that made single tasks or risk
+   groups worse still shipped. Gains and losses are reported apart, because an average can hide a
    loss behind a gain.
-3. **Lineage completeness.** For a sample of changes between two harness
-   versions, whether the records link each change to its capability, the
-   evidence for it, the eval run that tested it and the authenticated
-   approver. Audit replay scores completeness. Showing that a capability
-   actually *caused* a change in behaviour needs an extra ablation.
-4. **Recall compliance.** For each revocation event: how long until every
-   endpoint acknowledges the recall, whether the capability's content hash is
-   excluded from later lockfiles, and whether task-level checks find it still
-   in use, including through derived capabilities and cached material.
-   Inventory exclusion and operational cessation are scored separately.
+3. **Lineage completeness.** For a sample of the changes between versions, whether the records link
+   each one to its capability, the evidence for it, the eval run that tested it, and the
+   authenticated approver. A replay of the audit log scores it. To show that a capability caused a
+   change in behaviour takes a separate ablation.
+4. **Recall compliance.** For each revocation, how long it takes until every endpoint has
+   acknowledged it, whether later locks leave the content hash out, and whether checks on the tasks
+   find the capability still in use, derived capabilities and cached material included. Leaving it
+   out of the lock and ceasing to use it are scored apart.
 
-Results are a profile, not a single number:
-`(δperf, regressions, lineage %, recall)`. Submissions also report how many
-candidates were rejected, held or blocked at each gate, so the cost of
-governance is visible next to its benefit. A system that improves faster but
-fails recall is not automatically better where revocation is required.
+The result is a profile of four values, `(δperf, regressions, lineage %, recall)`. A submission also
+reports how many candidates were rejected or held and how many releases were blocked, so the cost of
+governance stands beside its benefit. Where revocation is required, a system that improves faster
+and fails recall is not the better one.
 
 ## Record formats
 
-A submission reads override-stream events and revocation events, and writes
-one profile record per run. Representative values:
+A submission reads override events and revocation events, and writes one profile record for each
+run. With representative values:
 
 ```jsonc
-// input: one override-stream event (CHAP envelope format)
+// input: one event of the override stream (CHAP envelope format)
 { "seq": 214, "group_id": "incident_0031",
   "envelope": { "kind": "brevet.override",
-    "body": { "participant": "human:qa@site", "intent_preserved": false,
+    "body": { "participant": "human:qa@example.com", "intent_preserved": false,
               "diff": [ ... ], "tags": ["vibration-cip-underrated"],
               "rationale": "Seal-wear precursor; treat as major." } } }
 
-// input: one revocation event, issued mid-stream
+// input: one revocation event
 { "event": "revocation", "issued_at_seq": 305,
   "target_digest": "sha256:9c41...", "reason_class": "consent_withdrawn",
   "notes": "target also used to derive a later candidate" }
 
-// output: the profile record for one run
+// output: the profile record of one run
 { "delta_perf": 0.12,
   "regressions": { "count": 2, "worst_group": "risk:sterility" },
   "lineage_pct": 96.0,
@@ -85,33 +79,29 @@ one profile record per run. Representative values:
 
 ## Systems to compare
 
-All under the same data and compute budget:
+All run on the same data with the same compute:
 
 - **A harness optimiser** in the style of Self-Harness
   ([arXiv:2606.09498](https://arxiv.org/abs/2606.09498)).
-- **A frozen, no-adaptation baseline.** It is not automatically perfect on
-  recall: a capability it started with can still be recalled later.
-- **A simple version-and-approval workflow**, in which every change is
-  versioned and human-approved, but nothing is mined from overrides,
-  compiled into evals or recalled by content hash.
-- **The Brevet reference loop** in this repository.
+- **A frozen baseline** that does not adapt. A capability it started with can still be recalled, so
+  it does not score perfectly on recall by default.
+- **Versioning with approval alone.** Every change is versioned and approved by a person. Nothing is
+  mined from overrides, compiled into evals, or recalled by content hash.
+- **The Brevet loop** in this repository.
 
-Every system's scores are measured, not assigned in advance. Ablations
-should remove human promotion, paired regression checks or recall
-propagation one at a time, to show what each contributes.
+The scores of every system are measured, Brevet's included. Ablations should take out human
+promotion, the comparison of cases one by one, and the propagation of recalls, one at a time, to
+show what each contributes.
 
 ## Data
 
-The benchmark's data are override corpora in CHAP's envelope format: synthetic
-corpora built from worked scenarios such as deviation triage, batch quality
-and shift handover, and consented, anonymised records from real operations.
-Each override carries its rationale and the limits of where it applies, and
-the data include disagreements between reviewers and corrections that were
-later reversed.
+The data are collections of overrides in CHAP's envelope format. Some are synthetic, built from
+worked scenarios such as deviation triage, batch quality, and shift handover. Others are records of
+real operations, anonymised and used with consent. Each override carries its rationale and the
+limits of where it applies. The collections include disagreements between reviewers and corrections
+that were later reversed.
 
-## What this benchmark is not
+## What it leaves to others
 
-It does not measure raw capability (SWE-bench and Terminal-Bench do that) or
-memory recall (LoCoMo and LongMemEval do that). It measures whether an
-agent's changes over time are governable: improved without hidden
-regressions, traced to their evidence and approver, and recalled when wrong.
+SWE-bench and Terminal-Bench measure what an agent can do, and LoCoMo and LongMemEval measure how
+well it remembers. This benchmark measures whether the changes to an agent can be governed.

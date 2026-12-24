@@ -20,102 +20,109 @@
 
 <!-- mcp-name: io.github.BrightbeamAI/brevet -->
 
-AI agents now change their own behaviour while they work. They save memories,
-write themselves new skills and edit their own instructions. Many of these
-changes help. Yet none of them passes through the steps an organisation expects
-when a person changes how work is done. Nobody writes the change down, nobody
-approves it, and when it turns out to be wrong there is no earlier version to
-go back to.
+Brevet is a local-first Python runtime that puts what an AI agent learns under change control. It
+wraps the agent you already have. The corrections people make to the agent's work become proposed
+rules, a named person approves each one, approved rules ship in signed releases, and any rule can be
+recalled.
 
-Brevet adds those steps. It is a local-first Python runtime that wraps the
-agent you already have and runs its learning as a **governed evolution loop**.
-When an expert corrects the agent's draft, Brevet records the correction and its
-reason as an **override**. Offline, in the **dream** cycle, overrides that keep
-recurring become **candidate** capabilities: proposed rules and other learned
-behaviour, with no authority. At the **dawn** gate, a named human or **mission
-group** (the accountable review board) decides which candidates to promote. The
-overrides then replay as **evals**, and the **conservative gate** stops a
-release that makes either half of them worse. Promoted capabilities ship in a
-signed **release**, listed in `capabilities.lock`, and a capability that proves
-wrong can be **recalled**, with every release that shipped it flagged. Every
-step is recorded on a hash-linked **evidence chain**.
+## What an agent learns, and who approved it
 
-> Agents propose deltas; evidence tests them; humans promote them;
-> the runtime only ever executes signed versions.
-
-<p align="center">
-    <img src="https://raw.githubusercontent.com/BrightbeamAI/brevet/v0.5.0/docs/assets/how-it-works-light.svg" alt="The governed evolution loop: the agent works under one signed harness; an expert's correction is recorded as an override; the dream cycle turns recurring overrides into candidate capabilities with no authority; at the dawn gate a named human or mission group promotes, holds or rejects each candidate; evals replay the overrides and the conservative gate must pass; promoted capabilities ship in a signed release listed in capabilities.lock. A capability that proves wrong is recalled and every release that shipped it is flagged." width="900">
-</p>
-
-## Three questions Brevet answers
+AI agents change how they work while they are in use. They save memories, write themselves new
+skills, and edit their own instructions. When a person changes how work is done, an organisation
+writes the change down, has someone approve it, and keeps the version that came before. An agent's
+changes to itself pass through none of these steps, so three questions about it go unanswered.
 
 | Question | How Brevet answers it |
-|---|---|
-| **What has the agent learned?** | Every release carries `capabilities.lock`, its bill of materials: each learned capability, where it came from and the hash of its exact content, plus the harness the release runs with (prompts, skills, tools, settings and libraries). |
-| **Who approved it?** | Each capability records the human or mission group that promoted it at the dawn gate, with the overrides that justified it, signed by their registered key once the workspace requires it. |
-| **How do we take it back?** | Recall it, or roll back to an earlier release. Brevet flags every release that shipped it, withholds it from running agents and records each agent's acknowledgement. |
+| --- | --- |
+| What has the agent learned? | Each release has a `capabilities.lock`. It lists every capability the agent learned, with the hash of its content, and the harness the release runs with: prompts, skills, tools, settings, and libraries. |
+| Who approved it? | The record names the person or the review board that promoted each capability, and the corrections it came from. Where the workspace requires signatures, each decision carries them. |
+| How do we take it back? | A recall withdraws the capability from running agents and flags every release that shipped it. A rollback returns the agent to an earlier release. |
 
-## A concrete example
-
-A quality reviewer at a pharmaceutical plant checks an agent's severity rating
-for each equipment problem. The agent rates pump vibration during cleaning as
-*minor*. She overrides it to *major* every time, because that vibration is an
-early sign of seal wear. After four overrides, the dream cycle proposes a
-candidate rule. At dawn her mission group promotes it, and release 0.2.0 ships
-with the rule in its `capabilities.lock`. Months later, engineers trace the
-vibration to a faulty sensor, so the mission group recalls the rule and Brevet
-flags release 0.2.0.
+## The governed evolution loop
 
 <p align="center">
-    <img src="https://raw.githubusercontent.com/BrightbeamAI/brevet/v0.5.0/docs/assets/example-light.svg" alt="The example as a timeline: over three weeks the reviewer records four overrides; that night the dream cycle proposes a candidate rule at the Evidence layer; next morning at dawn the mission group promotes it and release 0.2.0 ships signed; months later the rule is recalled and release 0.2.0 is flagged." width="860">
+    <img src="https://raw.githubusercontent.com/BrightbeamAI/brevet/v0.5.0/docs/assets/how-it-works-light.svg" alt="The governed evolution loop. The agent works under one signed harness. An expert's correction is recorded as an override. The dream cycle turns recurring overrides into candidate capabilities with no authority. At the dawn gate a named human or mission group promotes, holds or rejects each candidate. Evals replay the overrides, and the conservative gate must pass before a trial or production release. Promoted capabilities ship in a signed release listed in capabilities.lock. A capability that proves wrong is recalled, and every release that shipped it is flagged." width="900">
+</p>
+
+The agent works by day under one release, and learning happens apart from the work. Every step goes
+on a hash-linked record that anyone holding it can check.
+
+| Term | What it is |
+| --- | --- |
+| Override | A person's correction of the agent's draft, with the reason |
+| Dream | An offline cycle that finds overrides that keep recurring and proposes a candidate for each group of them |
+| Candidate | A proposed capability, such as a rule or a skill. It has no authority until someone promotes it |
+| Dawn | The gate where a named person or a mission group promotes, holds, or rejects each candidate, or sends it back |
+| Mission group | The named review board that answers for the agent's work |
+| Evals | The overrides, replayed as tests of what the next release would ship |
+| Release | A signed version of the agent. On the trial and production channels, the agent runs only its latest one |
+| Recall | The withdrawal of a capability that proved wrong |
+| Evidence chain | The append-only record of every step, which `brevet verify` checks |
+
+[GLOSSARY.md](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/GLOSSARY.md) defines every term.
+
+## One rule, from correction to recall
+
+A quality reviewer at a pharmaceutical plant checks how an agent rates equipment problems. The agent
+rates pump vibration during cleaning as *minor*. She changes it to *major* each time, because that
+vibration is an early sign of seal wear. After four overrides, the dream cycle proposes a rule. Her
+mission group promotes it at dawn, and release 0.2.0 ships with it. Months later, engineers trace
+the vibration to a faulty sensor. The mission group recalls the rule, and Brevet flags release
+0.2.0.
+
+<p align="center">
+    <img src="https://raw.githubusercontent.com/BrightbeamAI/brevet/v0.5.0/docs/assets/example-light.svg" alt="The example as a timeline. Over three weeks the reviewer records four overrides. That night the dream cycle proposes a candidate rule at the Evidence layer. Next morning at dawn the mission group promotes it, and release 0.2.0 ships signed. Months later the rule is recalled and release 0.2.0 is flagged." width="860">
 </p>
 
 <details>
-<summary><b>The same story in code</b></summary>
-
-The agent here is a plain Python function; with a real framework you pass your
-agent object instead.
+<summary>The same story in Python</summary>
 
 ```python
 import brevet
 
-agent = brevet.wrap(triage_agent)          # wrap the agent you already have
 
-# Work and override: the agent drafts; the reviewer corrects the draft and says why.
-result = agent.run("Pump P-301: vibration high during cleaning",
-                   task_family="equipment_triage")
-agent.record_final(result.task_id, "severity: major",
-                   participant="human:qa.reviewer@example.com",
-                   rationale="Vibration during cleaning is an early sign of seal wear.",
-                   tags=["vibration-during-cleaning"])
+def triage_agent(task, context):
+    """Stands in for your agent. It follows the rules that Brevet gives it."""
+    rules = " ".join(rule["content"] for rule in context["brevet"]["rules"])
+    return "severity: major" if "seal wear" in rules else "severity: minor"
 
-# Dream: once the same override keeps recurring, it becomes a candidate.
+
+agent = brevet.wrap(triage_agent)
+
+# Work and override: the reviewer corrects the drafts and says why.
+for pump in ("P-301", "P-302", "P-305", "P-309"):
+    result = agent.run(f"Pump {pump}: vibration high during cleaning",
+                       task_family="equipment_triage")
+    agent.record_final(result.task_id, "severity: major",
+                       participant="human:qa.reviewer@example.com",
+                       rationale="Vibration during cleaning is an early sign of seal wear.",
+                       tags=["vibration-during-cleaning"])
+
+# Dream: corrections that keep recurring become a candidate rule, and test cases.
 agent.dream()
-candidates = agent.dawn()                   # the dawn queue
+candidates = agent.dawn()
 rule = next(c for c in candidates if c.kind == "prompt_rule")
 
-# Dawn: a named mission group promotes the rule and the eval cases compiled
-# with it. A dream:* approver is rejected.
-for cap in candidates:
-    agent.dawn(decide=(cap.capability_id, "promote"),
+# Dawn: the mission group reads the candidates and promotes them.
+for candidate in candidates:
+    agent.dawn(decide=(candidate.capability_id, "promote"),
                approver="mission_group:quality_team")
 
-# Evals: replay the overrides as tests, on the current release and on the next.
+# Evals: the corrections replay as tests, without the rule and with it.
 before = agent.evaluate(baseline=True)
-#    ...the agent now receives the promoted rule with each task...
 after = agent.evaluate()
 
-# Release: bound to those two runs, and refused unless the conservative gate passes.
+# Release: signed, and bound to those two runs.
 agent.release(to_version="0.2.0", channel="trial",
               approver="mission_group:quality_team", evals=(before, after))
 
-# Recall: the rule proves wrong. Then verify the whole evidence chain.
+# Recall: the rule proves wrong. The record is then checked from start to end.
 agent.recall(rule.capability_id, reason="The vibration came from a faulty sensor.",
              issued_by="mission_group:quality_team")
-agent.verify()
+print(agent.verify())
 ```
 
-The full script is [examples/pump_vibration.py](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/examples/pump_vibration.py), and
+[examples/pump_vibration.py](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/examples/pump_vibration.py) tells the story in full, and
 [ABOUT.md](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/ABOUT.md#the-worked-example) shows what it prints.
 
 </details>
@@ -124,57 +131,67 @@ The full script is [examples/pump_vibration.py](https://github.com/BrightbeamAI/
 
 ```console
 pip install brevet
-brevet demo                  # the whole loop as one command
-brevet playground            # step through the loop in your browser
+brevet demo                  # the whole loop, on example data
+brevet playground            # the loop step by step, in your browser
 ```
 
-Everything runs on your own machine, with no model or network connection. To
-run the example above, install Brevet, clone the repository and run
-`python examples/pump_vibration.py`. For a guided, clickable tour, open
-`docs/demo.html` from your clone in a browser.
+Both run on your machine, with no model and no network connection. To see the loop as a guided tour,
+clone the repository and open `docs/demo.html` in a browser.
 
-## Works with the agent you already have
+## Connect Brevet to your agent
 
-`brevet.wrap()` recognises agents built with LangGraph, the Claude Agent SDK,
-DeepAgents, AutoGen, LlamaIndex, Pydantic AI, the Google Agent Development Kit,
-CrewAI and the OpenAI Agents SDK, and it accepts any Python function. Your
-framework keeps running the agent; Brevet serves it its governed rules with
-each task and, wherever the framework exposes its tools, checks each tool call
-against the tiers its release declares. `uvx brevet mcp` offers capture,
-review, release and recall to any MCP client
-([ABOUT.md](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/ABOUT.md#the-mcp-server) shows the setup), and
-[examples/claude-cowork](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/examples/claude-cowork) uses it to govern what Claude
-itself learns.
+`brevet.wrap(agent)` recognises agents built with LangGraph, the Claude Agent SDK, DeepAgents,
+AutoGen, LlamaIndex, Pydantic AI, the Google Agent Development Kit, CrewAI, and the OpenAI Agents
+SDK. It also takes any Python function. Your framework keeps running the agent.
 
-## Built for production
+| Area | Brevet provides | You supply |
+| --- | --- | --- |
+| The agent | Its approved rules with each task, a check on every tool call, and a check that nothing changed since the release | The agent and its framework |
+| Corrections | The override, worked out from the draft and the final | The version a person kept, and their reason |
+| Decisions | The dawn queue, signed approvals, and a register of approvers | The people who decide, and the source that vouches for their keys |
+| Releases | Evals, the conservative gate, the signed manifest and lock, an archive, and rollback | A scorer, where the built-in one does not fit your task |
+| Records | The evidence chain on your own disk, and copies of its head elsewhere | A place outside the workspace for those copies, backups, and access control |
 
-Every decision can require the signatures of approvers whose keys are checked
-against your allowed-signers file or GitHub. Releases are bound to the eval
-runs behind their numbers, and any release can be rolled back. A recalled rule
-is withheld from running agents, which confirm it on the record. A tool broker
-checks the agent's tool calls against the tiers the manifest grants, and the
-evidence chain is anchored outside the workspace, so even a rewritten chain is
-caught. ABOUT.md shows how to switch each one on: see
-[Signed approvals](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/ABOUT.md#signed-approvals) and
-[Running in production](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/ABOUT.md#running-in-production).
+`uvx brevet mcp` offers the loop to MCP clients such as Claude Desktop, Claude Code, and Cursor
+([setup](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/ABOUT.md#the-mcp-server)). [examples/claude-cowork](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/examples/claude-cowork) uses it to
+govern what Claude itself learns.
 
-## Learn more
+## Controls for production
 
-- **[ABOUT.md](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/ABOUT.md)**: the seven stages, the authority ladder, supported
-  frameworks, the MCP server and commands, how Brevet fits with CHAP and Metis,
-  and how the repository is organised.
-- **[GLOSSARY.md](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/GLOSSARY.md)**: every term, with its plain meaning first.
-- **[SPEC.md](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/SPEC.md)**: the rules any implementation must follow.
-- **[BENCHMARK.md](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/BENCHMARK.md)**: the governed-adaptation benchmark;
-  `brevet benchmark` scores a workspace on its four axes.
+- [Signed approvals](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/ABOUT.md#signed-approvals) prove who took each decision. An agent can ask for a
+  promotion or a release, and only a person's key can grant it.
+- [Releases are bound to eval runs](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/ABOUT.md#releases-bound-to-their-evals), and a
+  [rollback](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/ABOUT.md#rollback) is a signed release of its own.
+- [Recalls](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/ABOUT.md#recalls-confirmed-where-agents-run) reach an agent with its next task, and the
+  agent's confirmation goes on the record.
+- The [tool broker](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/ABOUT.md#the-tool-broker) checks each tool call against the tiers the release
+  grants. Tools that act stay off on the shadow channel.
+- [Anchors](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/ABOUT.md#an-anchored-evidence-chain) keep the head of the evidence chain outside the
+  workspace, so a record that was cut short or replaced is found out.
+
+## Read this next
+
+| Read | For |
+| --- | --- |
+| [ABOUT.md](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/ABOUT.md) | How each stage works, how to connect an agent, the controls, the MCP server, the commands, and the settings |
+| [examples/claude-cowork](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/examples/claude-cowork) | Governing what Claude learns from you, with a setup script |
+| [GLOSSARY.md](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/GLOSSARY.md) | Every term, with its plain meaning first |
+| [SPEC.md](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/SPEC.md) | The rules any implementation must follow |
+| [BENCHMARK.md](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/BENCHMARK.md) | How to measure governed adaptation. `brevet benchmark` scores a workspace |
+| [SECURITY.md](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/SECURITY.md) | What Brevet protects against, and how to report a vulnerability |
+| [CHANGELOG.md](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/CHANGELOG.md) | What changed in each release, and what to do when you upgrade |
+| [CONTRIBUTING.md](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/CONTRIBUTING.md) | How to contribute |
+| [CHAP](https://github.com/BrightbeamAI/chap) and [Metis](https://github.com/BrightbeamAI/metis) | The protocol that records work people and agents share, and the memory that holds what experts know. [ABOUT.md](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/ABOUT.md#where-brevet-fits) says how the three work together |
+
+Brevet is in alpha. Before 1.0 a minor release may change how something works, and its changelog
+says what to do.
 
 ## Citation
 
-If you use Brevet in research, please cite it as [CITATION.cff](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/CITATION.cff)
-describes. The accompanying paper is *Brevet: Change Control for What
-Self-Evolving AI Agents Learn* (Shahid, Suttie and Black, 2026).
+If you use Brevet in research, please cite it as [CITATION.cff](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/CITATION.cff) describes. The paper
+is *Brevet: Change Control for What Self-Evolving AI Agents Learn* (Shahid, Suttie and Black, 2026).
 
-## License
+## Licence
 
-Apache-2.0. See [LICENSE](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/LICENSE). Brevet is a
-[Brightbeam](https://github.com/BrightbeamAI) project.
+Apache-2.0. See [LICENSE](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/LICENSE). Brevet is a [Brightbeam](https://github.com/BrightbeamAI)
+project.

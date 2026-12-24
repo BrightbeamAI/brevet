@@ -250,7 +250,7 @@ def how_it_works(theme):
          "A named human or mission group promotes, holds or rejects each candidate.",
          "agent.dawn()"),
         (xs[1], y2, "5", "Evals", "test", t["amber"],
-         "Overrides replay as tests. The conservative gate must pass before release.",
+         "Overrides replay as tests. A trial or production release must pass the gate.",
          "agent.evaluate()"),
         (xs[0], y2, "6", "Release", "release", t["green"],
          "Promoted capabilities ship in a signed release. capabilities.lock lists each one.",
@@ -364,7 +364,7 @@ def levels(theme):
     W, H, gap, x0, y = 284, 236, 138, 40, 158
     cards = [
         ("Evidence", "Candidates only", t["blue"], t["bluefill"],
-         "No operational authority. Humans can inspect it; evals can test it."),
+         "No operational authority. People can read it, and evals can test it."),
         ("Advisory", "Shapes drafts", t["amber"], t["amberfill"],
          "May inform what the agent drafts. A human still checks each result."),
         ("Controlled", "Drives actions", t["green"], t["greenfill"],
@@ -389,7 +389,7 @@ def levels(theme):
     s.rect(wx, wy, ww, wh, t["emberfill"], t["ember"], 2, rx=16, dash="8 6")
     s.icon("undo", wx + 24, wy + 24, t["ember"], 1.0)
     s.text(wx + 76, wy + 37, "Recalled", 21, t["ember"], bold=True)
-    s.text(wx + 76, wy + 64, "Leaves future releases; every release that shipped it is flagged.",
+    s.text(wx + 76, wy + 64, "Leaves later releases. Every release that shipped it is flagged.",
            17, t["body"], maxw=ww - 96)
     ax = xs[1] + W / 2
     s.line(ax, y + H + 6, ax, wy - 15, t["ember"], 2.4, dash="6 6")
@@ -470,7 +470,7 @@ def suite(theme):
         ("CHAP", "What happened?", "log", t["blue"], t["bluefill"],
          "Records the work and every review decision, in a log anyone can check."),
         ("Metis", "What do our experts know?", "users", t["green"], t["greenfill"],
-         "Captures experts' know-how as memory an agent may use, only where it holds."),
+         "Captures experts' know-how as memory, which an agent uses where it applies to the task."),
         ("Brevet", "How does the agent change?", "shield", t["amber"], t["amberfill"],
          "Governs what the agent learns: promotion at the dawn gate, signed releases and recall."),
     ]

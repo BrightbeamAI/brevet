@@ -1,9 +1,9 @@
 """A worked example: one capability through the governed evolution loop.
 
 A quality reviewer at a pharmaceutical plant checks an agent's severity
-rating for each equipment problem. She keeps overriding the same call:
-pump vibration during cleaning is an early sign of seal wear, so it is
-major, not minor. This script follows that override through the loop:
+rating for each equipment problem. The agent rates pump vibration during
+cleaning as minor. She changes it to major each time, because it is an early
+sign of seal wear. This script follows that override through the loop:
 
     1. work and override   the reviewer corrects the draft and says why
     2. dream               recurring overrides become a candidate rule

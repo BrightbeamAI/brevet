@@ -1,14 +1,13 @@
-# Task families under Brevet governance in your Claude sessions.
+# The kinds of work whose corrections Brevet groups together.
 #
-# Capture is always on under your standing consent: at the end of any
-# task you correct or approve, Claude records the draft/final pair on
-# the workspace's evidence chain, without being asked. Families are the clustering key
-# for mining, so granularity matters: too broad and unrelated
-# corrections mix; too narrow and recurrence never reaches the
-# proposal threshold (3).
+# At the end of a task you corrected or approved, Claude records it under the
+# family that fits best. A rule is proposed when three corrections share a
+# family, a kind and a first tag. With families that are too broad, corrections
+# that have nothing to do with each other end up together. With families that
+# are too narrow, no group reaches three.
 #
-# `assistant_conduct` and `general` are the always-on defaults and
-# should stay. Add your own families for recurring work.
+# Keep `assistant_conduct` and `general`, and add families for work that comes
+# back.
 
 families:
   assistant_conduct:
@@ -16,8 +15,8 @@ families:
   general:
     description: Any task where you correct or approve Claude's output
   weekly_summary:
-    description: Weekly status or team summaries you ship regularly
+    description: Weekly status or team summaries you send regularly
   email_draft:
     description: Correspondence Claude drafts for you to send
   document_review:
-    description: Review notes and feedback passes on documents
+    description: Review notes and feedback on documents

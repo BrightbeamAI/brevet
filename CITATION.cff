@@ -16,7 +16,7 @@ contact:
   - name: Brightbeam AI
     email: oss@brightbeam.com
 version: 0.5.0
-date-released: 2026-10-07
+date-released: 2026-12-24
 license: Apache-2.0
 repository-code: "https://github.com/BrightbeamAI/brevet"
 keywords:

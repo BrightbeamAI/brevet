@@ -1,94 +1,125 @@
-# Case study: governing Claude itself
+# Governing what Claude learns
 
-Claude Desktop and Cowork already learn as you use them. Between
-sessions, Claude picks up new behaviour through its memory, saved skills
-and project instructions, but none of it is versioned, nobody approves it,
-and there is no way to take a lesson back. This example puts what your
-Claude learns under Brevet's change control, with you as the approver.
+Claude keeps what it learns from you in memory, in saved skills, and in project instructions. Nobody
+approves it, it has no version, and there is no sure way to take a lesson back. This example puts
+that learning through Brevet, with you as the approver. The agent is one you already use, and the
+corrections you make in ordinary conversation are all it needs.
 
-It is also the quickest way to see the loop on real work, because the
-agent is one you already use every day, and the corrections you make in
-normal conversation are the only input it needs.
+| Stage | What happens here |
+| --- | --- |
+| Work | Claude drafts in your chats, as before |
+| Override | You change a draft and use your own version. Claude records its first draft, your final, your reason in a line, and a tag |
+| Dream | When you ask, corrections that recur become candidate rules. They have no authority |
+| Dawn | You read the candidates in the chat, and promote, hold, or reject each one under your name |
+| Release | Promoted rules go into a signed release. Every new session fetches them with `brevet_active`, which checks the record and the release first |
+| Recall | You recall a rule that proved wrong. Claude stops applying it, says so on the record, and later releases leave it out |
 
-## What you get
+## Set it up
 
-| Stage | In this setup |
-|---|---|
-| Work | Claude drafts in your chats, exactly as before. |
-| Override | When you change Claude's draft and use your own version, Claude records the pair (its first draft and your final) as an override, with your one-line reason and a tag, without being asked. |
-| Dream | When you ask, overrides that recur (three or more with the same task family, kind and first tag) become candidate rules. Candidates have no authority. |
-| Dawn | You promote, hold or reject each candidate in plain chat. Your identity is recorded, and approvals under machine identities are rejected. |
-| Evals | Trial releases need the conservative gate on the deltas you attest: neither half of the eval cases may get worse, and at least one must improve. Production releases need measured eval runs, unless `agent.yaml` allows attestation. |
-| Release | Promoted rules go into a signed release with its `capabilities.lock`. Sessions fetch them with `brevet_active`, which checks the chain and its anchors, the lock, the signature and each rule before serving it. `brevet_rollback` returns to an earlier archived release (every release from Brevet 0.4.0 on), on its channel or a lower one. |
-| Recall | One command recalls a rule. `brevet_active` lists it as recalled, Claude stops applying it at once and confirms with `brevet_acknowledge`, and later releases leave it out. |
-| Verify | Any session can replay the evidence chain and check it against its anchors, so edits, truncation or a replaced history are caught. |
-
-Claude's standing instructions (the capture skill) tell it to take learned rules only from `brevet_active`, which serves nothing when the evidence chain or the release fails its checks, and never to persist learned rules through memory or any other side channel. A rule is meant to last only if you promoted it at dawn. When the workspace folder is mounted, `tools/brevet_cowork.py apply` also writes the active rules to `governed/ACTIVE_CAPABILITIES.md` as a readable copy.
-
-Capture is unprompted by design: setup turns on automatic capture for this workspace (`auto_capture: true` in `agent.yaml`), so you never have to say "log this". Sessions call `brevet_verify` and `brevet_active` at the start,
-so the rules you approved are followed from the first answer, with no
-folder mount required.
-
-**Choose one capture path.** A deployment records each human judgment
-once, through whichever surface it already has:
-
-- **Brevet only** (the default): `brevet_record` captures in-session and
-  Brevet's hash-linked ledger is the evidence store. Nothing else is
-  required, and nothing leaves the machine.
-- **CHAP as the capture surface**: if your review decisions are already
-  recorded with the Collaborative Human-Agent Protocol, `brevet_chap_ingest`
-  imports them as overrides. A CHAP override keeps its diff, rationale, tags
-  and `intent_preserved`; a rejection counts as a substituting override; an
-  approval counts as a draft accepted verbatim. Brevet remains the learning
-  gate.
-
-Running both is safe: a CHAP verdict that matches an override already recorded in the session is skipped rather than counted twice, and the import reports `duplicates_skipped`. Identical corrections on different tasks still all count. This matters because an override counted twice would make a one-off look like recurrence, and a recurrence dropped would hide a real pattern.
-
-**Reaching a CHAP coordinator that is only available through MCP.** If
-your CHAP coordinator is a database file or a URL, point
-`brevet_chap_ingest` straight at it. If it is reachable only as MCP tools,
-there is no file to open, so copy its records across: `chap_audit_read`
-returns entries in the coordinator's own format; append them unchanged to
-`<workspace>/chap-sink/audit-<workspace_id>.jsonl`, and ingest that
-directory. The scheduled digest in `digest/dawn-digest.md` does exactly
-this: it appends only the entries after the sink's last one, skips cleanly
-when there are none, and never lets a relay failure block the digest. Run `setup.sh --chap-workspace <id>` to
-create the sink.
-
-**Permission prompts.** Checks that interrupt the work tend to get
-switched off, so pre-approve the tools: choose "Always allow" the
-first time a `brevet_*` prompt appears. On Team and Enterprise plans an
-organisation setting (Organization settings, Cowork, Permissions,
-"Allow 'Always allow' for connector tools") may need enabling first,
-and a project-level `.claude/settings.json` listing the `mcp__brevet__*`
-tools under `permissions.allow` covers sessions in that project.
-
-## Signed approvals (optional)
-
-By default your dawn decisions are recorded under the identity you give, and
-an assistant that can call the Brevet tools could type that identity too. To
-make every decision provably yours, register a key once, in Terminal:
+You need the Claude desktop app, Python 3.10 or later, and macOS or Linux.
 
 ```console
-$ ~/.brevet/venv/bin/brevet approver add --identity human:you@example.com \
+git clone https://github.com/BrightbeamAI/brevet && cd brevet
+bash examples/claude-cowork/setup.sh --owner you@example.com
+```
+
+| Option | What it sets | Default |
+| --- | --- | --- |
+| `--owner` | Your email, which every correction and decision is recorded under | from `git config` |
+| `--workspace` | The folder that holds your records | `~/brevet-cowork` |
+| `--mission-group` | The group name you can also decide as | `review_board` |
+| `--chap-workspace` | Your CHAP workspace, if you record reviews there ([below](#if-your-reviews-are-in-chap)) | none |
+| `--claude-config` | Claude's configuration file, on Linux for example | where the macOS app keeps it |
+
+The script installs Brevet in `~/.brevet/venv`, creates the workspace, and adds the Brevet server to
+Claude's configuration, with a backup of the file beside it. It also turns on automatic capture,
+which is your consent for sessions to record corrections without being asked. You can switch it off
+with `runtime_safety.evidence.auto_capture` in the workspace's `agent.yaml`. Running the script
+again is safe.
+
+Then:
+
+1. Quit Claude completely and open it again.
+2. Open [skill/SKILL.md](skill/SKILL.md) in a Claude chat and say "save this as a skill named
+   brevet-capture". It tells Claude when to record and what to do with the rules.
+3. In a new conversation, say "call brevet_status". You should see your agent at version 0.1.0, with
+   an intact evidence chain.
+4. If you like, schedule the weekly digest, as [digest/dawn-digest.md](digest/dawn-digest.md)
+   describes.
+
+`governed/families.yaml` in the workspace names the kinds of work you want governed. Corrections are
+grouped by them, so add your own. `assistant_conduct`, for standing rules about how Claude works,
+and `general`, for everything else, should stay.
+
+### What Claude may do without asking
+
+The script writes `.claude/settings.json` in the workspace. It allows the Brevet tools that read, or
+that add evidence. Claude asks you before it takes a dawn decision, releases, rolls back, or
+recalls. For sessions in another project, copy
+[settings/claude-settings.json](settings/claude-settings.json) to that project's
+`.claude/settings.json`. On Team and Enterprise plans, an organisation setting may have to allow
+"Always allow" for connector tools first.
+
+## A week with it
+
+On Monday you ask for the weekly summary. Claude drafts it, and you move the escalations to the top
+before you send it. Claude records one override, tagged `escalations-first`, with your reason. The
+same happens on Wednesday and on Friday.
+
+On Saturday you say "run the Brevet dream and show me what is pending". One candidate rule appears,
+with your three reasons in it. You say "promote it as human:you@example.com", then "release 0.2.0".
+From the next session on, Claude's summaries start with the escalations.
+
+If the rule stops being right, you say "recall it". Sessions stop applying it from then on.
+
+"What have I approved, and why?" is answered from the evidence chain, with the id of each rule, who
+approved it, and the reasons behind it.
+
+### Which channel to release on
+
+Brevet cannot run Claude to test it, so there are no eval runs here, and the setup switches eval
+cases off. Release on `shadow`, the default, which needs no numbers. Sessions receive the rules of a
+shadow release too. The channel matters for the [tool tiers](#tool-tiers-in-claude-code) in Claude
+Code. A trial release needs both deltas, attested by you.
+
+## If your reviews are in CHAP
+
+A judgement should be recorded in one place. If your review decisions already go to a
+[CHAP](https://github.com/BrightbeamAI/chap) workspace, `brevet_chap_ingest` turns them into
+evidence, and sessions need not record them again. Only a person's decisions count. An override
+keeps its diff, rationale, tags, and `intent_preserved`, a rejection counts as another decision, and
+an approval as a draft accepted as it was.
+
+Where a session records a correction in both, pass the id of the CHAP task to `brevet_record` as
+`chap_task`. The two then count as one judgement, whichever arrives first. Without the id, the
+import skips a record that is the same and reports how many look alike.
+
+Point `brevet_chap_ingest` at the coordinator's database file or its URL. If you can reach the
+coordinator only through MCP tools, there is no file to open, so the weekly digest copies the log
+across: it appends what `chap_audit_read` returns to `chap-sink/` in the workspace and imports that
+folder. `setup.sh --chap-workspace <id>` creates the folder.
+
+## Sign your decisions
+
+By default your decisions are recorded under the identity you give, and an assistant that can call
+the Brevet tools could give it too. To prove that a decision is yours, register a key in a terminal:
+
+```console
+~/.brevet/venv/bin/brevet approver add --identity human:you@example.com \
     --group mission_group:review_board --workdir ~/brevet-cowork/.brevet
 ```
 
-Then release again and sign it: once an approver is registered,
-`brevet_active` serves rules only from a signed release. From then on,
-"promote it" in chat makes Claude prepare a request and give you a
-`brevet approve` command. Nothing changes until you run it in Terminal
-and enter your passphrase; the key never leaves your Mac and Claude cannot use
-it. One command signs everything you agreed to in a dawn session:
-`~/.brevet/venv/bin/brevet approve --all --workdir ~/brevet-cowork/.brevet`.
+Then release again and sign that release, because from now on `brevet_active` serves only signed
+ones. When you say "promote it" in a chat, Claude prepares a request and gives you a
+`brevet approve` command. Nothing changes until you run it in a terminal, read what it asks for, and
+enter your passphrase. Claude cannot use the key. After a session with several decisions,
+`brevet approve --all --workdir ~/brevet-cowork/.brevet` goes through every request that waits for
+you.
 
-## Claude's own harness (optional)
+## Put Claude's own files under change control
 
-Skills, `CLAUDE.md` files and connector settings shape Claude as much as
-learned rules do. Name them in `agent.yaml`, and every release locks a
-digest of each one. The lock holds digests only; the release archive in
-`.brevet/objects/` keeps a copy of each file so a rollback can restore it,
-so leave out files holding secrets you do not want copied there:
+Skills, `CLAUDE.md` files, and connector settings shape Claude as much as learned rules do. Name
+them in `agent.yaml`, and each release locks a digest of every file:
 
 ```yaml
 bindings:
@@ -98,144 +129,66 @@ bindings:
     - ~/Library/Application Support/Claude/claude_desktop_config.json
 ```
 
-Release straight after editing `agent.yaml`: until the edit is released,
-`brevet_active` serves no rules, because the manifest is no longer the one
-signed (a workspace whose last release predates Brevet 0.2.0 gets a warning
-instead). From then on, `brevet_active` reports any of these files that
-changed since, Claude tells you at the start of the session, and
-`brevet_harness` lists them. Release again to accept a change.
+The workspace keeps a copy of each file, so that a rollback can bring it back. Leave out files with
+secrets that you do not want copied there.
 
-## Anchoring the record (recommended)
+Release straight after you edit `agent.yaml`. Until then `brevet_active` serves no rules, because
+the file is no longer the one that was signed. After that, Claude tells you at the start of a
+session when one of the files changed, and `brevet_harness` lists them. Release again to accept the
+change.
 
-Keep a copy of the evidence chain's head off the machine, so a history that
-is cut short, rewritten or replaced is caught. One line in your own
-configuration, outside the workspace, is enough; a synced folder works:
+## Keep an anchor elsewhere
+
+An edit to the evidence chain breaks it, and any check finds that. A chain that was cut short at the
+end, or replaced as a whole, can only be found out with a copy of its head kept somewhere else. A
+synced folder will do. The setting is in your own configuration, outside the workspace:
 
 ```console
-$ mkdir -p ~/.config/brevet
-$ echo "file:$HOME/Library/Mobile Documents/com~apple~CloudDocs/brevet-anchors.jsonl" \
+mkdir -p ~/.config/brevet
+echo "file:$HOME/Library/Mobile Documents/com~apple~CloudDocs/brevet-anchors.jsonl" \
     >> ~/.config/brevet/anchors
-$ ~/.brevet/venv/bin/brevet anchor --workdir ~/brevet-cowork/.brevet \
-    --manifest-path ~/brevet-cowork/agent.yaml
+~/.brevet/venv/bin/brevet anchor --workdir ~/brevet-cowork/.brevet
 ```
 
-The last command anchors the history the workspace already has. Brevet then
-anchors after every dawn decision, release and recall; the weekly digest
-anchors the week's evidence with `brevet_anchor`, and `brevet_verify`,
-`brevet_active` and the Claude Code hook refuse a chain that no longer holds
-its anchored heads.
+The last command anchors the history the workspace already has. From then on, Brevet anchors after
+every decision, release, and recall, and refuses a chain that no longer holds an anchored head.
 
-## Claude Code: tool tiers (optional)
+## Tool tiers in Claude Code
 
-In Claude Code, declare which tools Claude may use in which tier under
-`bindings.tools` in `agent.yaml`, release it, and add Brevet as a hook in
-`.claude/settings.json`. The hook applies the tiers and channel of the latest
-release: an undeclared tool is refused, an act tool is refused on the shadow
-channel, in production Claude Code asks you before a controlled_act call
-(elsewhere it is refused), and the PostToolUse hook records your grant. A
-call the hook cannot check is refused.
+Declare under `bindings.tools` in `agent.yaml` which tools Claude may use, release it, and add
+Brevet as a hook in `.claude/settings.json`:
 
 ```json
 {"hooks": {
   "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command",
-    "command": "~/.brevet/venv/bin/brevet hook --workdir ~/brevet-cowork/.brevet --manifest-path ~/brevet-cowork/agent.yaml"}]}],
+    "command": "~/.brevet/venv/bin/brevet hook --workdir ~/brevet-cowork/.brevet"}]}],
   "PostToolUse": [{"matcher": "*", "hooks": [{"type": "command",
-    "command": "~/.brevet/venv/bin/brevet hook --workdir ~/brevet-cowork/.brevet --manifest-path ~/brevet-cowork/agent.yaml"}]}]}}
+    "command": "~/.brevet/venv/bin/brevet hook --workdir ~/brevet-cowork/.brevet"}]}]}}
 ```
 
-## How the checks hold Claude to its releases
+The hook applies the tiers and the channel of the latest release. It refuses a tool that is not
+declared, an `act` tool on shadow, and any call it cannot check. In production, Claude Code asks you
+before a `controlled_act` call, and the PostToolUse hook records that you granted it.
 
-Sessions take learned rules only from `brevet_active`, which checks the
-evidence chain and its anchors, the approvals, the lock, the release
-signature, and each rule's content and conditions before serving anything.
-It reports harness files or an `agent.yaml` changed since the release, and
-lists recalled rules, which Claude stops applying and acknowledges on the
-record; in a session, that acknowledgement is the assistant's own
-confirmation, while a wrapped Python agent's comes from Brevet withholding
-the rule. The records are complete: who promoted each rule, what each release
-contains, what was recalled and who confirmed it.
+## Working from the command line
 
-## Before you run it
-
-Three values are yours to choose; nothing else needs editing.
-
-| Value | Flag | Where it ends up |
-|---|---|---|
-| Your email | `--owner you@example.com` | `agent.yaml` as `human:<email>`, the accountable identity on every capture and decision |
-| Your mission group's name | `--mission-group review_board` | `agent.yaml` as `mission_group:<name>`, the approver identity you promote with |
-| Your CHAP workspace id | `--chap-workspace wsp_...` | creates the audit sink; omit entirely if you do not use CHAP |
-
-After setup, two placeholders in `digest/dawn-digest.md` take the same
-values when you schedule the weekly task: `<WORKSPACE>` (your workspace
-path) and `<CHAP_WORKSPACE>` (delete that step if you skipped CHAP).
-The skill and every other file work as shipped.
-
-## Setup (about two minutes)
-
-Requirements: the Claude desktop app, Python 3.10+, and macOS or Linux
-(on Linux, pass `--claude-config` with your `claude_desktop_config.json`
-path); the script needs bash. The Python environment install is
-the slow part; everything else is seconds.
-
-```console
-$ git clone https://github.com/BrightbeamAI/brevet && cd brevet
-$ bash examples/claude-cowork/setup.sh --owner you@example.com
-```
-
-Options: `--workspace DIR` (default `~/brevet-cowork`),
-`--mission-group NAME` (default `review_board`), `--claude-config PATH`,
-and `--chap-workspace wsp_id` to enable the CHAP relay described above.
-
-The script creates the workspace, sets your identity in the manifest (it is signed at your first release), turns on automatic capture, registers the MCP server, and writes
-`<workspace>/.claude/settings.json` pre-approving the `brevet_*` tools.
-
-Then:
-
-1. Quit Claude completely and reopen it (MCP servers load at startup).
-2. Save the capture skill: open `skill/SKILL.md` in a Claude chat and
-   say "save this as a skill named brevet-capture".
-3. In a new conversation: "call brevet_status". You should see your
-   agent at version 0.1.0 with a healthy chain.
-4. Schedule the weekly digest: paste `digest/dawn-digest.md` into a
-   chat, ask for a Friday 9am scheduled task, and click **Run now**
-   once so its tool approvals are stored on the task.
-
-If you keep your work in a different project folder, copy
-`settings/claude-settings.json` to `<that folder>/.claude/settings.json`
-so sessions there are pre-approved too.
-
-Edit `~/brevet-cowork/governed/families.yaml` to name the kinds of
-recurring work you want governed; `assistant_conduct` (standing rules
-about how Claude works) and `general` (everything else) are the
-always-on defaults. Claude files each capture under the family that fits,
-and under `general` when none does.
-
-## A week in the life
-
-Monday: you ask for the weekly summary; Claude drafts; you reorder it
-so escalations come first and send it. Claude records one override,
-tagged `escalations-first`, with your one-line reason. Wednesday and
-Friday: the same correction, recorded the same way. Saturday: you say
-"brevet dream, show me pending", and one candidate rule appears, built
-from all three overrides. You say "promote it as mission_group:review_board", then "release 0.2.0 on trial", attesting the before-and-after deltas. The release is signed, `capabilities.lock` lists the rule, and `brevet_active` serves it from the next session; from now on, summaries start with escalations because you approved that, and the record says so. A month later, if the rule stops being right: "recall it", and `brevet_active` stops serving it, with the recall on the record.
-
-At any point: "what have I approved and why?" is answered from the
-ledger, with capability ids, approvers, and rationales.
+`tools/brevet_cowork.py` in the workspace runs the same steps without the MCP server. `apply` writes
+the rules that `brevet_active` would serve to `governed/ACTIVE_CAPABILITIES.md`, and `check` says
+whether that file is up to date.
 
 ## What is stored, and where
 
-Everything lives on your machine: in your workspace, the ledger
-(`.brevet/ledger.jsonl`, append-only, hash-linked), the capability store,
-the workspace's Ed25519 key, `capabilities.lock`, the release archive
-(`.brevet/releases/` and `.brevet/objects/`) and the governed rules file;
-in `~/.config/brevet/`, your approver keys and anchor settings. Recorded
-content is the task description, Claude's draft, the diff to your final,
-your one-line rationale, and tags, attributed to the owner identity in
-`agent.yaml`. Nothing is sent anywhere unless you configure an anchor or
-a CHAP coordinator, which receive what this page describes for them.
+Everything stays on your machine:
+
+- In `~/brevet-cowork/.brevet/`: the evidence chain, the capability store, the workspace's signing
+  key, and a copy of what each release shipped. A record holds the task, Claude's draft, your final,
+  your reason, and your tags, under the owner's name in `agent.yaml`.
+- In `~/brevet-cowork/`: `agent.yaml`, `capabilities.lock`, and the readable copy of the rules.
+- In `~/.config/brevet/`: your approver keys and your anchor settings.
+
+Brevet sends nothing anywhere unless you name an anchor or a CHAP coordinator.
 
 ## Uninstall
 
-Delete `~/.brevet/venv`, your workspace folder and `~/.config/brevet`,
-remove the `brevet` entry from `claude_desktop_config.json` (a timestamped
-backup sits beside it), and delete the `brevet-capture` skill in Claude.
+Delete `~/.brevet/venv`, the workspace folder, and `~/.config/brevet`. Remove the `brevet` entry
+from `claude_desktop_config.json`, and delete the `brevet-capture` skill in Claude.

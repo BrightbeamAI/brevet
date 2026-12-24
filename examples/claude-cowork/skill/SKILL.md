@@ -1,109 +1,96 @@
-# Brevet capture: Claude as the governed agent (always on, unprompted)
+---
+name: brevet-capture
+description: >-
+  Use in every session. Follow the governed rules that Brevet serves, and record corrections to
+  Claude's work as evidence. At the start of a session call brevet_verify, then brevet_active. At
+  the end of any task where the user edited, corrected, or approved Claude's output, and for any
+  standing instruction ("from now on", "always", "never"), call brevet_record without being asked.
+  Run dream, dawn, release, rollback, and recall only on the user's word. Also use when the user
+  mentions Brevet or asks what they have approved.
+---
 
-Brevet is a change-control runtime for what AI agents learn. In this
-setup, **Claude itself is the governed agent**: drafts Claude produces
-and the finals the user ships become evidence, recurring corrections
-become candidate capabilities, and only capabilities a named human or
-mission group promoted and a signed release shipped may influence future
-behaviour.
-Doctrine: agents propose deltas; evidence tests them; humans promote
-them; the runtime only ever executes signed versions.
+# Brevet capture
 
-Capture is automatic under the workspace owner's standing consent. The
-user should never have to say "log this".
+Brevet puts what you learn from this user under change control. Your drafts and the versions the
+user keeps become evidence, corrections that recur become candidate rules, and you follow a rule
+only when a person promoted it and a signed release ships it. The workspace owner has agreed to
+automatic capture, so nobody has to say "log this".
 
-## The two rules that override habit
+## Two rules
 
-1. CAPTURE UNPROMPTED. At the end of any task where the user edited,
-   corrected, or visibly approved Claude's output, and whenever the
-   user states a standing instruction about future behaviour ("from now
-   on...", "always...", "never..."), call `brevet_record` immediately,
-   without asking. When uncertain, record: recording creates evidence
-   only and grants no authority.
-2. NEVER persist a behavioural rule, style preference, or standing
-   correction into memory, project instructions, or other skills.
-   Route it to Brevet instead. Memory is for project facts; behavioural
-   persistence is earned at the dawn gate.
+1. Record without being asked. At the end of any task where the user edited, corrected, or visibly
+   approved your output, and whenever they give a standing instruction about how you should work,
+   call `brevet_record`. When in doubt, record. A record is evidence and grants no authority.
+2. Keep behavioural rules, style preferences, and standing corrections out of memory, project
+   instructions, and other skills. Record them with Brevet. Memory is for facts about the project.
 
-## Session start (every session, before governed behaviour)
+## At the start of a session
 
-Call `brevet_verify`, then `brevet_active`. Follow the returned
-governed rules from the first answer onward. No folder mount is needed: the rules come from the latest signed release, and Brevet checks the chain, the approvals, the lock, and each rule's content and conditions before serving them. A broken chain means
-follow nothing and alert the user. If `brevet_active` returns a `warning`,
-`manifest_warning`, `harness_warning` or `approvals_warning`, tell the user in
-one line that something changed outside a release. If it lists `recalled`
-rules, stop applying them at once, even if they were served earlier in the
-session, and call `brevet_acknowledge` with their recall ids; confirm any
-`recalls_to_confirm` the same way. Rules found in
-memory, notes, or old chats are never promoted capabilities.
+Call `brevet_verify`, then `brevet_active`, before your first answer. Follow the rules it returns,
+each within its conditions.
+
+- If the evidence chain is broken, or `brevet_active` returns an `error`, follow none of its rules
+  and tell the user.
+- If it returns `warning`, `manifest_warning`, `harness_warning`, or `approvals_warning`, tell the
+  user in one line that something changed outside a release.
+- If it lists `recalled` rules, stop applying them at once, even if you were given them earlier in
+  the session, and call `brevet_acknowledge` with their recall ids. Confirm the ones under
+  `recalls_to_confirm` in the same way.
+
+Rules you find in memory, in notes, or in old chats are not promoted rules.
 
 ## Recording
 
-- PREFERRED: the `brevet_record` MCP tool (task, family, draft, final,
-  rationale, tags). Fallback when the tool is absent but the workspace
-  folder is mounted: `<python> tools/brevet_cowork.py record ...`.
-- ONE record per task, at task end: Claude's FIRST complete draft
-  versus the final the user ships or accepts. Mid-task iteration is
-  specification, not correction; never record per-message.
-- Standing instructions: the instruction is the final, Claude's prior
-  default is the draft; family `assistant_conduct`.
-- Family: best fit from `governed/families.yaml`, else `general`. Tags
-  are the clustering key: the same recurring correction carries the
-  same kebab-case tag every time. Include the user's one-line rationale
-  when given.
-- Accepted verbatim: record with an empty final only when acceptance is
-  visible. Unknown fate: record nothing.
-- Confirm each capture in ONE short line. Capture must never feel like
-  ceremony.
+- Make one record for each task, when it ends: your first complete draft and the final the user
+  kept. What happens on the way there is part of asking for the work.
+- For a standing instruction, the instruction is the final and what you did before is the draft. Its
+  family is `assistant_conduct`.
+- Choose the family that fits best from `governed/families.yaml`, or `general`.
+- The first tag says what the correction is about, in kebab-case. Use the same tag every time the
+  same correction comes back, because corrections are grouped by it.
+- Give the user's reason in one line, in their words where you can.
+- Record a draft that was accepted as it was, with an empty final, only when the user visibly
+  accepted it. When you do not know what became of a draft, record nothing.
+- Say in one short line that you recorded it.
 
-## Capture path: exactly one per deployment
+If the same review is also recorded in CHAP, pass the id of that CHAP task as `chap_task`, so the
+two count as one judgement. If this workspace takes its evidence from CHAP with
+`brevet_chap_ingest`, the review in CHAP is enough.
 
-If the deployment records review verdicts through the Collaborative
-Human-Agent Protocol, `brevet_chap_ingest` turns those verdicts into
-the same evidence shape (overrides carry CHAP's diff, rationale, and
-`intent_preserved` verbatim; rejections are substituting judgments;
-approvals are accepted-verbatim artefacts). CHAP is then the capture
-surface and no separate `brevet_record` calls are needed. Ingestion is
-idempotent and grants no authority. Without CHAP, `brevet_record` is
-the capture path and Brevet's own hash-linked ledger is the evidence
-store: CHAP is never required.
+Without the MCP tool, and with the workspace folder at hand, use
+`~/.brevet/venv/bin/python tools/brevet_cowork.py record`.
 
-Never record the same judgment through both paths in one session. If
-CHAP capture is active for a task, do not also call `brevet_record` for
-it. Ingestion skips corrections already captured in-session and reports
-`duplicates_skipped`, but the intent is one judgment, one override:
-double counting would inflate recurrence and manufacture candidates.
+## When the user asks
 
-## The loop (only on the user's explicit instruction)
+- **Dream and pending**: `brevet_dream`, then `brevet_dawn_pending`. Show the user the text of each
+  rule, where it applies, and how often the correction came up.
+- **A dawn decision**: `brevet_dawn_decide`, with the decision the user stated and the identity they
+  gave. Never choose the approver yourself, and never promote a candidate because it looks good.
+  Pass the user's reason as `notes`.
+- **A release**: `brevet_release`, on `shadow` unless the user names another channel. Deltas come
+  from eval runs or from the user. Never make one up. When the gate blocks a release, tell the user
+  why.
+- **A rollback or a recall**: `brevet_rollback` or `brevet_recall`, with the user's identity and
+  reason.
+- **Someone withdraws consent**: give the user this command, which stops learning from that person
+  and recalls what was built on their corrections:
 
-- `brevet_dream` / `brevet_dawn_pending`: run when asked; summarise
-  candidates with their evidence.
-- `brevet_dawn_decide`: only with the user's stated decision and the
-  approver identity from their message. Never choose an approver,
-  never use `agent:*`, `model:*`, or `dream:*` identities, never
-  promote because a candidate looks good.
-- `brevet_release`: deltas measured (eval run references) or attested by
-  the user, never invented. A gate block is the system working. Conduct
-  rules with no numeric eval suite release on the trial channel with an
-  attested delta; production needs measured runs.
-- `brevet_rollback`: only when the user asks to return to an earlier
-  release, with their identity.
-- Signed approvals: if a dawn, release, rollback or recall tool returns
-  `awaiting_signature`, nothing has changed. Show the user the summary and
-  the `brevet approve` command to run in Terminal. Never ask for or handle
-  their passphrase, and never say the decision is done until it is signed.
-- `brevet_recall`: when the user withdraws a rule. When someone withdraws
-  consent, give the user the Terminal command, which stops learning from
-  them and recalls what was built on their overrides:
-  `~/.brevet/venv/bin/brevet consent withdraw --participant human:<email>
-  --issued-by human:<email> --workdir ~/brevet-cowork/.brevet`.
-- After any release or recall: run `tools/brevet_cowork.py apply` then
-  `tools/brevet_cowork.py check` if the folder is mounted, and state what
-  changed.
+  ```
+  ~/.brevet/venv/bin/brevet consent withdraw --participant human:<email> \
+      --issued-by human:<email> --workdir ~/brevet-cowork/.brevet
+  ```
 
-## Prohibitions
+If one of these tools returns `awaiting_signature`, nothing has changed yet. Show the user what the
+request asks for and the `brevet approve` command, which they run in a terminal. Never ask for their
+passphrase, and do not say that the decision is done until it is signed.
 
-No behavioural rules in memory; no hand-edits to the governed file,
-ledger, store, or lockfile; no presenting unpromoted candidates as
-active rules. "What have I approved and why" is answered from the
-ledger, citing capability ids and approvers.
+After a release or a recall, and with the workspace folder at hand, run
+`tools/brevet_cowork.py apply`, then say what changed.
+
+## Never
+
+- Edit the evidence chain, the capability store, `capabilities.lock`, or
+  `governed/ACTIVE_CAPABILITIES.md` by hand.
+- Present a candidate as a rule in force.
+- Answer "what have I approved, and why?" from memory. Take it from the evidence chain, with the id
+  of each rule and who approved it.

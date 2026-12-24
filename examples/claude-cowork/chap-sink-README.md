@@ -1,17 +1,11 @@
-# CHAP audit sink
+# CHAP reviews on their way to Brevet
 
-Landing area for CHAP verdicts on their way into Brevet evidence.
+A CHAP coordinator that you reach only through MCP tools has no file to open. The weekly digest
+therefore copies its audit log here: it appends what `chap_audit_read` returns to
+`audit-<workspace>.jsonl`, one entry on each line as it came, and `brevet_chap_ingest` reads this
+folder. If you can reach the coordinator's database file or its URL, point `brevet_chap_ingest` at
+that and leave this folder out.
 
-A CHAP coordinator reached over MCP has no file path an ingester can
-open, so the scheduled digest relays it: `chap_audit_read` returns audit
-entries in the coordinator's own shape (`{seq, arrived, envelope}`),
-which are appended here as `audit-<workspace>.jsonl`, and
-`brevet_chap_ingest` reads this directory. A coordinator you can reach
-as a SQLite store or a URL needs no relay: point `brevet_chap_ingest`
-straight at it.
-
-Nothing here is authoritative. It is a transport buffer: the evidence of
-record is the hash-linked ledger in `../.brevet/ledger.jsonl`, and
-ingestion grants no authority. Ingestion is idempotent twice over, by
-per-source sequence cursor and by cross-path fingerprint, so re-running
-is always safe.
+These files only carry the log across. The evidence of record is the chain in
+`../.brevet/ledger.jsonl`. An import can be repeated at any time, since a cursor remembers how far
+each log was read and a review that is on the evidence chain is not written twice.

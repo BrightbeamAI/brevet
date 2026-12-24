@@ -1,46 +1,180 @@
 # Changelog
 
-## Unreleased
+All notable changes to Brevet are recorded here. The format follows
+[Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/). Before 1.0, a minor release may
+change how something works, and its entry says under "Upgrading" what to do about it.
 
-### Changed
+## 0.5.0 (2026-12-24)
 
-- Every wrapped agent receives its governed rules by default: a function
-  that takes a context argument finds them in the context, and every other
-  agent, framework agents included, receives them before the task text.
-  `runtime_safety.serve_rules` still overrides this.
-- With `runtime_safety.evidence.ledger: chap:...`, envelopes written from the
-  command line and by `brevet approve` are mirrored to CHAP as well.
-- `brevet dream` sets a model family on candidates only when
-  `--model-family` names one.
-- The Claude Cowork example's `release` defaults to the shadow channel and
-  asks for deltas on trial and production; its weekly digest relays only new
-  CHAP audit entries.
+This release closes ways in which a decision could count without the people it needs, or a tool
+could act where it should not. A workspace now survives crashes, full disks, and several processes
+that work on it at once, and Brevet works with CHAP 0.3.
+
+### Security
+
+- A decision counts only when its envelope has an id of its own. Where signatures are required,
+  0.4.0 accepted a forged promotion or release that had no id, or the id of an earlier envelope.
+- `brevet approve` shows the decision that the key signs: the text of a rule with its conditions and
+  notes, or what a release adds, drops, and changes, with the evidence for it. It used to print a
+  summary stored beside the request, which could say something else. Characters that would alter the
+  terminal are written out.
+- A person cannot promote to Controlled alone. Replay checks that a mission group took the decision,
+  and the one `identity_policy.mission_group` names where it names one. To found a further mission
+  group takes the quorum of one that exists.
+- A signature works once, on the evidence chain it was asked for on. It used to work in a copy of
+  the workspace, and for a request that Brevet had reported as closed. It also covers a promotion's
+  kind and conditions, which could be changed after signing.
+- Signing stays required when `runtime_safety.evidence.ledger` names another file. The command line
+  and the approval steps used to look at `ledger.jsonl`, so approvers registered there protected
+  nothing.
+- An SSH key without a passphrase cannot approve anything.
+- `brevet approve` changes the project that asked for the decision. Run from another project's
+  folder, a signed rollback used to overwrite that project's files.
+- No decision is recorded on an evidence chain that is broken or does not hold its anchored heads.
+- The tool broker reaches tools it used to miss: those kept in a dict or a tuple,
+  `functools.partial` objects, tool classes with their code in `_run`, the tools of CrewAI tasks,
+  AutoGen teams, and LlamaIndex, and the MCP servers of the OpenAI Agents SDK. Tools that act could
+  run on shadow there. An agent with a tool that cannot be checked, such as one the model's provider
+  runs, does not start unless the manifest declares the tool under `read` or `suggest`.
+- `agent.evaluate()` refuses tools that act, on every channel. On trial and production they used to
+  run for every case and every repeat.
+- A channel counts for a released manifest. An `agent.yaml` that was edited to say `production`, or
+  whose releases are missing from the evidence chain, is held to shadow.
+- Agents that share a tool are each held to their own tiers. The agent wrapped last used to decide
+  for all of them.
+- A tier written as one name, such as `read: mcp__github__get_*`, means that name. It was read
+  letter by letter, and its `*` allowed every tool.
+- On shadow, a wrapped agent receives rules only from a release that passes every check.
+- A release that calls itself a rollback is compared with the release it names. It could skip the
+  gate.
+- A measured release needs a 'before' run of the current release. An older run, or one whose
+  `capabilities.lock` was missing, was accepted.
+- The Claude Cowork example asks you before it takes a dawn decision, releases, rolls back, or
+  recalls. Its settings used to allow these without asking.
 
 ### Added
 
-- `ingest(..., create_ids=...)`: the task id each `task.create` made, per
-  workspace and keyed by the entry's `seq`, for callers that know it (for
-  example from the coordinator's task list). CHAP's audit log does not record
-  it, and without it a create is bound to the next task completed.
-- CHAP ingest binds a `task.create` exactly when its audit entry records the
-  task it made (`task_id`, or `outcome.task_id`), for coordinators that do.
+- Brevet works with CHAP 0.3. The mirror and the anchors sign their calls where the CHAP workspace
+  requires it, and `brevet mirror` sends what waits and says why anything does.
+- `brevet chap-ingest` reads the audit log of every CHAP release, from a file, a coordinator's
+  database, or a served coordinator, and says whether its hash chain verified. It matches each
+  decision to its task exactly where the log names the task, as CHAP's next release does.
+- `brevet_record` takes `chap_task`, the CHAP task that carries the same review, so the two records
+  count as one judgement.
+- `brevet dawn` shows the whole text of each rule. `--show` prints one candidate, `--notes` keeps
+  your reason, and `--set-aside` lists what was held or sent back. `--decide` can be repeated, and
+  `eval_cases:promote` covers every eval case that waits. `brevet_dawn_pending` and
+  `brevet_dawn_decide` do the same over MCP.
+- `brevet approve --decline` closes a request.
+- `brevet init --owner` names the person whose corrections count.
+- `runtime_safety.dream.eval_cases: false` compiles no eval cases, for an agent whose evals are not
+  run here, such as a chat assistant.
+- `runtime_safety.harness.ignore` leaves a component out of the drift check, such as an attribute
+  that differs with every start of the program.
+- `brevet status` and `brevet_status` name promoted rules that another promoted rule already covers,
+  and show how the CHAP mirror stands.
+- A release warns of top-level settings in `agent.yaml` that Brevet does not know. Names that start
+  with `x-` are yours.
+
+### Changed
+
+- The dream cycle counts one person's judgement of one task once. After a promotion, a rejection, or
+  a recall, it proposes again when the group has three new corrections, and promoting the new rule
+  retires the old one. A candidate quotes the newest reasons, whole.
+- `runtime_safety.dream.enabled` and `runtime_safety.evidence.capture_overrides` take effect. With
+  `consented_sources_only`, the cycle learns from nobody until the manifest names someone.
+- Every wrapped agent receives its rules by default. A function that takes a context argument finds
+  them there, and every other agent gets them before the task text.
+- An agent is told of a recall with its next task, since it may still hold the rule from an earlier
+  one.
+- A trial or production release without eval runs needs both deltas. One that was left out used to
+  be recorded as zero.
+- A mistyped `--workdir` is an error. It used to create an empty workspace, which looks like one
+  with nothing to follow. Every command finds the manifest that belongs to its workspace.
+- MCP tools refuse an argument they do not know. They used to drop it without a word.
+- Commands that fail, or find something wrong, exit with status 1.
+- The drift check sees more: what a function closes over, the code and attributes of your own agent
+  and tool classes, the tools of sub-agents, and files reached through a linked folder. A value that
+  merely differs between two starts of a program, such as the order of a set, no longer counts as
+  drift.
+- The manifest schema asks for `agent` alone, as Brevet does.
+- The `chap` extra installs `chap-coordinator` 0.3.6 or later. Earlier ones from 0.2.8 still work.
 
 ### Fixed
 
-- CHAP ingest skips Brevet's own anchor records (`brevet.anchor` tasks from
-  a `chap:` anchor target). They are never completed, so each one shifted the
-  first-in, first-out binding of every later task and filed verdicts under the
-  wrong task and family whenever a workspace was anchored to the coordinator
-  it imports from.
-- A CHAP sink holding the same audit entries twice is read once, so a
-  repeated relay neither fails the chain check nor files an override under
-  the wrong task.
-- The source distribution includes the files its tests read.
-- Documentation, schema descriptions and command help corrected throughout.
+- A process that stops halfway through a decision or a release leaves nothing half done. The next
+  one to open the workspace finishes a release that was recorded, and a line cut off by a full disk
+  is set aside.
+- Two people who approve at the same moment, or two processes that release, take turns. One of the
+  two signatures used to be lost, and a register change could spoil the chain.
+- A rollback brings back the layer and the conditions each rule had, and the modes of files. Edits
+  that were in no release are set aside before a file is replaced.
+- A `capabilities.lock` that was deleted is written again from the archive. It used to read as an
+  agent without a release.
+- A version is released once, and a renamed agent no longer runs the last release of its old name.
+- `record_final()` compares with the draft on the evidence chain, so it also works after a restart.
+  It used to take every accepted draft for a correction.
+- Decision words count in quotes, in bold, and in JSON.
+- An agent keeps working while another process releases, and concurrent runs no longer miss a
+  release.
+- An eval case is replayed with the role, risk class, and other conditions its task had. A repeat
+  that ends in an error counts as not passed, and the others still count.
+- Agents that stream their answer, answer in content blocks, or keep connections open between tasks
+  are recorded correctly. A reply from the Claude Agent SDK is recorded once, LlamaIndex workflow
+  agents run, and Google ADK runners get a session.
+- Tool errors count towards the budget in the OpenAI Agents SDK, Pydantic AI, and the Claude Agent
+  SDK.
+- CHAP import files each review under the kind of its own task when tasks finish out of order, or
+  when the workspace also holds Brevet's anchors. Thanks to Phil Black for the report and the fix
+  ([#1](https://github.com/BrightbeamAI/brevet/pull/1)).
+- CHAP import leaves out calls that CHAP refused and decisions that agents or services took, reports
+  a source that is not there, and reads a coordinator's database without converting it to a newer
+  format.
+- Every envelope reaches the CHAP mirror. Those with a decimal number were refused, and those that
+  waited for a coordinator to come back were never sent. The chain written by `brevet approve`,
+  `brevet hook`, and the command line is mirrored too.
+- A person whose registration was refused can ask again with the same key, and an approver can move
+  to a new key with their old one.
+- A recall flags every release that shipped the content, under whatever id.
+- An unusual line break in a reason no longer hides a candidate or blocks a request.
+- `setup.sh` for the Cowork example takes a relative `--workspace`, finds Python 3.14, and stops
+  before it touches a Claude configuration it cannot read. The example's `record` command no longer
+  confirms recalls on the session's behalf.
+
+### Documentation
+
+- Every document is rewritten in plainer language and checked against the code. Each requirement of
+  the specification keeps its meaning, and section 2.1 states the rules for signed approvals.
+- ABOUT.md lists every setting that Brevet acts on, explains the channels, and has a section on
+  working with CHAP.
 
 ### Removed
 
-- The `metis` install extra, which installed a package Brevet does not use.
+- The `metis` install extra, which installed a package that Brevet does not use.
+
+### Upgrading
+
+- Upgrade every process that works on a workspace together: the MCP server, scheduled jobs, and the
+  command line. An older version does not know the new records.
+- Requests that wait for a signature from before the upgrade have to be asked for again.
+  `brevet approve <request> --decline "asked again"` closes one.
+- Releases made with 0.4.0 keep running, and their locks still match. The first release you make
+  with 0.5.0 describes the agent more completely, so a value that changes with every start may then
+  count as drift. Name it under `runtime_safety.harness.ignore`.
+- Give both `--delta-in` and `--delta-out` to a trial or production release that has no eval runs.
+- Declare tools that the model's provider runs under `read` or `suggest`, if the manifest declares
+  any tools.
+- Give an SSH key that approves without a passphrase one, with `ssh-keygen -p -f <key>`. Its
+  registration stays valid.
+- Set `identity_policy.owner`, or people under `runtime_safety.dream.consented`, if the manifest
+  limits the dream cycle to consented sources.
+- A script that reads `brevet_dawn_pending` finds the rules under `rules` and the eval cases under
+  `eval_cases`.
+- If you mirror to an embedded CHAP coordinator, the newer `chap-coordinator` converts
+  `.brevet/chap.db` when it opens it, and an older one can then no longer read it.
+- If you use the Cowork example, run `setup.sh` again for the new tool. It leaves your
+  `.claude/settings.json` alone, so take the entries for `brevet_dawn_decide`, `brevet_release`,
+  `brevet_rollback`, `brevet_recall`, and the bare `mcp__brevet` out of it yourself.
 
 ## 0.4.0 (2026-10-07)
 

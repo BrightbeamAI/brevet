@@ -1,45 +1,49 @@
-# Security Policy
+# Security policy
 
 ## Reporting a vulnerability
 
-Please report suspected vulnerabilities privately to
-**oss@brightbeam.com**. Do not open a public issue for
-security reports. You will receive an acknowledgement within five
-working days.
+Please report a suspected vulnerability privately to **oss@brightbeam.com**. Do not open a public
+issue for it. You will have an acknowledgement within five working days.
 
-Reports of particular interest, given what Brevet protects:
+These reports are of particular interest, given what Brevet protects:
 
-- any way to raise a capability's authority without a recorded human
-  or mission-group identity (invariant I2 in `SPEC.md` section 2)
-- Evidence-layer material resolving into a lockfile (invariant I1), or
-  recalled material reaching a lockfile or a running agent (`SPEC.md`
-  section 7)
-- a decision, release or register change accepted without the approver
-  signatures the workspace requires, including a change to a mission
-  group made without that group's quorum
-- evidence-chain manipulation that `brevet verify` fails to detect,
-  including a chain cut short, rewritten or replaced behind its anchors
-- an agent running, outside the shadow channel, anything other than its
-  latest signed release: a modified manifest, lock or harness that still
-  verifies
-- a tool call that escapes the tool tiers a release declares
+- a way to raise a capability's authority without a recorded human or mission-group identity
+  ([SPEC.md](SPEC.md) section 2, invariant I2)
+- a decision, a release, or a change to the approver register that counts without the signatures the
+  workspace requires, a change to a mission group without that group's quorum among them
+- a signature that can be used for something other than what the approver was shown, for a second
+  decision, or in another workspace
+- Evidence-layer material that reaches a lock (invariant I1), or recalled material that reaches a
+  lock or a running agent (section 7)
+- a change to the evidence chain that `brevet verify` does not find, one made behind its anchors
+  included
+- an agent on the trial or production channel that runs anything other than its latest signed
+  release, such as a changed manifest, lock, or harness that still verifies
+- a tool call that gets past the tiers a release declares
 
 ## Supported versions
 
 | Version | Supported |
-|---|---|
-| 0.4.x | yes |
-| 0.3.x and earlier | no: upgrade to 0.4 |
+| --- | --- |
+| 0.5.x | yes |
+| 0.4.x and earlier | no, upgrade to 0.5 |
 
-## Scope notes
+Security fixes ship as a patch release of the supported version. [CHANGELOG.md](CHANGELOG.md) lists
+them under "Security".
 
-The rules a conforming deployment enforces are in `SPEC.md`; how each
-control is switched on is in `ABOUT.md` under "Signed approvals" and
-"Running in production".
-Approver keys live outside the workspace, encrypted with a passphrase or
-held as the approver's own SSH key, and can be checked against an
-allowed-signers file or GitHub. Where anchors are configured, the evidence
-chain's head is anchored outside the workspace, in a file the agent cannot
-write or a CHAP coordinator's audit log. Brevet assumes an attacker who controls the
-workspace does not also hold an approver's unlocked key or write access
-to every anchor target.
+## What Brevet assumes
+
+[SPEC.md](SPEC.md) states the rules a deployment enforces, and [ABOUT.md](ABOUT.md) shows how to
+switch on each control, under "Signed approvals" and "Running in production".
+
+- Without registered approvers, Brevet records the identity a decision is given and cannot check it.
+  Anyone who can write to the workspace can then decide in any name. Register approvers where that
+  matters.
+- An attacker who controls the workspace does not hold an approver's unlocked key. Keys live outside
+  the workspace, encrypted with a passphrase or held as the approver's own SSH key, and can be
+  checked against an allowed-signers file or GitHub.
+- An attacker who controls the workspace cannot write to every anchor. Without an anchor, a chain
+  that was cut short at the end, or replaced as a whole, still verifies.
+- The program that calls `brevet.wrap()` is trusted. The tool broker checks the calls that go
+  through the agent's framework. Code that calls a function directly, or a tool that starts a
+  program of its own, is outside its reach.

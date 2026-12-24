@@ -1,359 +1,114 @@
 # About Brevet
 
-The detail behind the [README](README.md): how the governed evolution loop
-works, how Brevet is built and how the repository is organised. For
-definitions of every term, see the [GLOSSARY](GLOSSARY.md). For the rules any
-implementation must follow, see [SPEC.md](SPEC.md).
+This page explains how Brevet works and how to use it. The [README](README.md) is the short version,
+the [glossary](GLOSSARY.md) defines every term, and [SPEC.md](SPEC.md) sets out the rules any
+implementation must follow.
+
+- [Why Brevet exists](#why-brevet-exists)
+- [The governed evolution loop](#the-governed-evolution-loop), with
+  [a worked example](#the-worked-example)
+- [Connect an agent](#connect-an-agent)
+- [Signed approvals](#signed-approvals)
+- [The harness under change control](#the-harness-under-change-control)
+- [Running in production](#running-in-production)
+- [The MCP server](#the-mcp-server), [commands](#commands), and [settings](#settings-in-agentyaml)
+- [Working with CHAP](#working-with-chap), and [where Brevet fits](#where-brevet-fits)
+- [What Brevet stores](#what-brevet-stores-and-where), its [envelopes](#evidence-envelopes), and
+  [the repository](#how-the-repository-is-organised)
 
 ## Why Brevet exists
 
-Organisations already know how to manage change when people learn on the
-job. When someone wants to change how a task is done, they write the change
-down, a named person approves it, the procedure gets a new version number,
-and a bad change can be rolled back. Those steps are how trust in a team
-extends beyond the people who know each other personally.
+Organisations know how to manage change when people learn on the job. Someone who wants to change
+how a task is done writes the change down. A named person approves it, the procedure gets a new
+version number, and a bad change is rolled back. With these steps in place, people can trust a
+procedure without knowing everyone who had a hand in it.
 
-AI agents now learn on the job too. They save memories, add skills and edit
-their own instructions, but those changes skip every one of those steps.
-That leaves three questions without answers:
-
-1. **What has the agent learned?** Not the model's weights, but the rules,
-   skills, memories and tool permissions it has picked up since it was
-   deployed.
-2. **Who approved it?** A learned behaviour changed a real decision. Which
-   accountable person said it could be used, and on what evidence?
-3. **How do we take it back?** A learned rule is wrong. Where does it live,
-   which versions included it, and what shows it is no longer in use?
-
-Brevet gives an agent's learning the same steps a team's procedures already
-have. It is not an agent framework and does not replace one. It wraps the
-framework you already use and keeps the records around it.
+AI agents learn on the job too. They save memories, add skills, and edit their own instructions, and
+nobody signs any of it off. Brevet gives an agent's learning the steps that a team's procedures
+already have. It works beside the framework that runs the agent, and keeps the records.
 
 ## The governed evolution loop
 
-The loop has seven stages. Each one appends its envelopes to the evidence
-chain.
+| Stage | What happens | Who acts | Recorded as |
+| --- | --- | --- | --- |
+| **Work** `run()` | The agent drafts under one release. | the agent | `brevet.task`, `brevet.artefact` |
+| **Override** `record_final()` | An expert corrects the draft. The difference and the reason make the override. | an expert | `brevet.override` |
+| **Dream** `dream()` | Overrides that keep recurring become candidate rules, and each changed decision becomes an eval case. | Brevet | `brevet.candidate` |
+| **Dawn** `dawn()` | Each candidate is promoted, held, rejected, or sent back to the experts. | a named person or a mission group | `brevet.promotion` |
+| **Evals** `evaluate()` | The overrides replay as tests of what the next release would ship. | Brevet | `brevet.eval_run` |
+| **Release** `release()` | Promoted capabilities ship in a signed release with its `capabilities.lock`. | a named person or a mission group | `brevet.release` |
+| **Recall** `recall()` | A capability is withdrawn, and every release that shipped it is flagged. | a named person or a mission group | `brevet.recall` |
 
-| Stage | What happens | Who acts | What is recorded |
-|---|---|---|---|
-| **Work** `run()` | The agent drafts under one signed harness. | the agent | `brevet.task`, `brevet.artefact` |
-| **Override** `record_final()` | An expert corrects the draft; the difference and the reason become an override. | an expert | `brevet.override` |
-| **Dream** `dream()` | Offline, recurring overrides become candidate capabilities and eval cases, with no authority. | Brevet | `brevet.candidate` |
-| **Dawn** `dawn()` | Each candidate is promoted, held, rejected or sent back for re-elicitation. | a named human or mission group | `brevet.promotion` |
-| **Evals** `evaluate()` | Overrides replay as tests. The conservative gate needs neither half (held-in or held-out) to get worse and at least one to improve. | Brevet | `brevet.eval_run` |
-| **Release** `release()` | Promoted capabilities ship in a signed release with its `capabilities.lock`. | a named human or mission group | `brevet.release` |
-| **Recall** `recall()` | A capability is withdrawn, and every release that shipped it is flagged. | a named human or mission group | `brevet.recall` |
+The names follow a day. Awake, the agent works under one release and leaves itself as it is.
+Overnight, the dream cycle reads what the day's overrides have in common. At dawn, people review
+what it proposed, and what they promote reaches the agent in the next release. The specification
+calls this the circadian contract.
 
-The names follow the loop's day-and-night rhythm, which Brevet calls the
-circadian contract. Awake, the agent works under one signed version and does
-not change itself. While it sleeps, the dream cycle mines what the day's
-overrides imply. At dawn, people review what the night proposed, and only what
-they promote reaches the agent, through a signed release.
+### Overrides
 
-Overrides come in two kinds. A **refining** override keeps the agent's decision
-and changes its wording. A **substituting** override reaches a different
-decision, as when *minor* becomes *major*. The dream cycle treats them as soft
-and hard signals.
+Brevet works an override out from two texts, the agent's draft and the version a person kept, so
+nobody fills in a form. The person adds a reason and, where it helps, tags.
 
-The dream cycle adds only what is new, so it can run every night. A group of
-overrides that already produced a candidate is not proposed again, whatever
-happened to that candidate since. When more overrides join the group, the new
-candidate supersedes the pending one, and a candidate whose content matches a
-recalled capability is never proposed.
+A **refining** override keeps the agent's decision and changes its wording. A **substituting** one
+reaches another decision, as when *minor* becomes *major*. Brevet tells them apart by decision words
+such as `minor`, `approve`, or `escalate`. When the draft and the final hold different ones, the
+override is substituting.
 
-## The authority ladder
+### The dream cycle
+
+Overrides belong to one group when they share a task family, a kind, and a first tag. When a group
+holds three, the cycle proposes a candidate rule that quotes the reviewers' newest reasons. One
+person's judgement of one task counts once. Saving the final again revises that judgement.
+
+The cycle adds only what is new, so it can run every night:
+
+- A candidate that nobody has decided on is replaced when its group gains a correction.
+- After a promotion, a rejection, or a recall, the group needs three new corrections before Brevet
+  proposes again.
+- A candidate drawn from the same group as a promoted rule names that rule. Promoting the new one
+  retires the old one, so a lesson is served once.
+
+Each substituting override also becomes an eval case, with the expert's final as the expected
+answer. The cases wait at dawn behind the rules, because a label can be wrong, and one decision can
+cover them all.
+
+`brevet dream --assist ollama` lets a local model word the candidates. What it writes is a draft,
+each use is logged, and Brevet falls back to its own wording when no model answers.
+
+### Dawn
+
+`brevet dawn` shows the text of every rule that waits, where it applies, and what it rests on. A
+person decides on it, or a mission group does.
+
+| Outcome | What it does |
+| --- | --- |
+| `promote` | The capability ships in the next release |
+| `hold` | It leaves the queue until its group gains a correction. `brevet dawn --set-aside` still lists it |
+| `reject` | It is closed. The evidence chain keeps the candidate, the decision, and the notes given with it |
+| `re_elicit` | It leaves the queue too, for you to ask the experts whose overrides produced it |
+
+### The authority ladder
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/levels-dark.svg">
-    <img src="docs/assets/levels-light.svg" alt="The authority ladder: Evidence holds candidates with no operational authority; promotion at the dawn gate by a named human raises a capability to Advisory, where it may inform drafts a human still checks; promotion by the mission group raises it to Controlled, where it may drive actions directly. A recalled capability leaves future releases and every release that shipped it is flagged." width="860">
+    <img src="docs/assets/levels-light.svg" alt="The authority ladder. Evidence holds candidates with no operational authority. Promotion at the dawn gate by a named human raises a capability to Advisory, where it may inform drafts that a human still checks. Promotion by the mission group raises it to Controlled, where it may drive actions directly. A recalled capability leaves future releases, and every release that shipped it is flagged." width="860">
   </picture>
 </p>
 
-Every capability holds one authority layer. It enters at **Evidence**, with no
-operational authority. Promotion at the dawn gate raises it to **Advisory**,
-where it may inform what the agent drafts while a human still checks each
-result. **Controlled**, where it may drive actions directly, needs promotion
-by a mission group. Only `human:` and `mission_group:` identities can decide;
-every other namespace, including `agent:`, `model:` and `dream:`, is refused.
-Rejection is not deletion: rejected candidates stay on the evidence chain, so
-"was this ever proposed, and why did we say no?" always has an answer.
+Every capability holds one layer of authority. It enters at **Evidence**, where people can read it
+and evals can test it. Promotion raises it to **Advisory**, where it may inform what the agent
+drafts for a person to check. **Controlled**, where it may drive actions directly, needs a promotion
+by a mission group, and by the one `identity_policy.mission_group` names where the manifest names
+one.
 
-## Signed approvals
+Only identities written `human:<email>` or `mission_group:<name>` can decide. Brevet refuses every
+other kind, `agent:`, `model:`, and `dream:` among them.
 
-An identity such as `human:alice@example.com` is a name anyone can type,
-including an agent that can call Brevet's tools. Signed approvals make each
-decision provable: once a workspace registers its first approver, every dawn
-decision, release and recall must be signed with a key that an agent does
-not hold.
+### The worked example
 
-```console
-brevet approver add --identity human:alice@example.com --group mission_group:quality_team
-brevet dawn --decide cap_123:promote --approver mission_group:quality_team
-brevet approve req_7f3a9c2e41d0     # shows the request, asks for the passphrase, signs
-```
-
-- **Keys stay with people.** `brevet approver add` creates an Ed25519 key,
-  encrypted with a passphrase, in `~/.config/brevet/approvers/` (or
-  `BREVET_APPROVER_DIR`), outside every workspace. With `--ssh-key`, the
-  person's existing Ed25519 SSH key is the approver key instead (a
-  passphrase-protected SSH key needs `pip install "brevet[ssh]"`).
-- **Release again once approvers exist.** From the first registration on,
-  agents outside the shadow channel run, and `brevet_active` serves, only
-  releases that carry approver signatures, so make a signed release right
-  after registering.
-- **Request, sign, apply.** Anyone may request a decision, an agent over MCP
-  included; nothing changes until the people it needs sign it with
-  `brevet approve`. The signed request is bound to the exact decision: the
-  capability's content hash for a promotion; the lock's digest, the
-  manifest and the eval evidence for a release. A release whose promotions
-  changed after signing
-  is refused, and a signed request can be applied only once.
-- **Mission groups sign through their members.** A decision taken as
-  `mission_group:<name>` needs signatures from that group's members, one by
-  default or more with `brevet approver threshold`.
-- **The register is on the evidence chain.** Each registration, revocation
-  and threshold is a `brevet.approver` envelope. The first approver registers
-  themselves; every later change needs an existing approver's signature, and
-  a new key signs its own registration. `brevet verify` replays the register
-  and checks every signature as it stood at the time. A decision with invalid
-  signatures grants nothing; if the release being served or run carries
-  them, nothing is served or run.
-- **No member alone can weaken a group.** Changing a mission group's
-  threshold, adding or removing a member, or replacing a member's key needs
-  the group's own quorum, counted over its members before the change. An
-  approver can always withdraw their own key. A group that needs every
-  member's signature cannot replace a member's lost key without it, so set a
-  threshold below the group's size.
-- **A register change applies to one state of the register.** Each request
-  names the last register change it follows. If the register changes before
-  it is applied, it is refused and must be requested again, so an old or
-  failed request cannot be replayed later or on another workspace.
-
-Each key is checked against an identity source the organisation already
-trusts, named under `runtime_safety.approvals`: an OpenSSH allowed-signers
-file, the format git uses for signed commits (`allowed_signers: <path>`, or
-`BREVET_ALLOWED_SIGNERS`), or GitHub (`github: true`, with each approver
-naming their account through `--github`; the key must be one GitHub publishes
-for it). A registration whose key the source does not list is refused, and
-`brevet approver list` and `brevet verify` re-check every active approver,
-however it reached the register. Where the manifest is
-not beside the workspace, name it with `--manifest-path`. Register at least
-two approvers, so that a lost key can be revoked and replaced by the other.
-
-## The harness under change control
-
-The capabilities are what the agent learned. The harness is everything else
-that decides what it does: its instructions, skills, tools, settings and
-libraries. Every release locks both: beside the capabilities,
-`capabilities.lock` holds a harness bill of materials, a digest for each
-component and never the content itself.
-
-- **Files you name.** List the files and folders that shape the agent under
-  `bindings.harness_files`: prompts, skills, tool code, `CLAUDE.md`, an MCP
-  configuration. Hidden files count; `.brevet/`, `.git/`, `node_modules/`
-  and folders named `venv` or `.venv` do not. A pattern that matches no file
-  is reported, so a misspelt folder does not pass unnoticed.
-- **The live agent.** A wrapped agent is described from what the object
-  exposes: its code, instructions, model and settings, each tool's name,
-  description, input schema and function, its MCP servers, sub-agents and
-  graph structure. What is exposed varies by framework, so name the files
-  that define prompts and tools kept out of sight, for example inside a
-  compiled graph. Secret values, such as API keys and tokens, count by name
-  only, so rotating one is not a change; every other setting counts in full.
-- **Library versions.** Brevet, Python and the framework's own packages.
-  Their code is recorded by name, not by source, so a framework upgrade
-  appears here rather than as a change to the agent. Any other code, your
-  own installed packages included, is hashed.
-
-```yaml
-bindings:
-  harness_files: [prompts/, skills/, CLAUDE.md, .mcp.json]
-runtime_safety:
-  harness: {on_drift: block, env: record}   # the defaults
-```
-
-Releasing from Python locks all three and ships `agent.yaml` as it is on
-disk. `brevet release` and the MCP server cannot see the running agent, so
-they lock the named files and carry over the agent and library components
-of the last release; release changes to the agent itself from Python. Before
-each run, the wrapped agent takes the same inventory and compares it with its
-release.
-Any difference is drift, recorded once for each new state as a
-`brevet.drift` envelope. Outside the shadow channel, a changed file or agent
-component stops the run until the change is released or undone. A library
-upgrade is recorded but does not stop the run unless `env: block` is set;
-`on_drift: record` records without stopping, and a value Brevet does not
-recognise blocks. `agent.evaluate()` runs regardless, since evaluating a
-change is how it earns a release. With signed approvals, a release request
-carries the harness it was made with, and applying it is refused if the
-named files have changed since. The `brevet_harness` MCP tool lists every
-component of the bill of materials and its drift; `brevet harness` reports
-the release's component count and any change to the named files.
-
-## Running in production
-
-### Rules served where the agent runs
-
-With each task, a wrapped agent receives the governed rules of its release,
-checked as `brevet_active` checks them. By default a function that takes a
-context argument finds them in `context["brevet"]["rules"]`, and every other
-agent, framework agents included, receives them as a block before the task
-text. `runtime_safety.serve_rules` overrides that:
-
-```yaml
-runtime_safety:
-  serve_rules: prompt    # context: in context["brevet"]["rules"]
-                         # prompt: a block of rules before the task text
-                         # none: you serve them yourself
-```
-
-A rule is served only inside its validity window (`valid_from`,
-`valid_until`) and only where its conditions match the task, conditions
-first. A rule's scope (task family, domain, model family, operating mode) is
-judged where the task states it. A restriction (role, risk class,
-environment) and a trigger hold only where the task establishes them, so a
-rule for high-risk work is not served to a task whose risk is unknown, and an
-exclusion found in the task's text vetoes the rule. Pass the condition fields
-with each task:
-
-```python
-agent.run("Pump P-301: vibration high during cleaning", task_family="equipment_triage",
-          context={"role": "reliability_engineer", "risk_class": "high"})
-```
-
-Each task records the rules it was given.
-
-### Releases bound to their evals
-
-`agent.evaluate(baseline=True)` evaluates the current release and
-`agent.evaluate()` what the next release would ship. Each run records what
-it evaluated: the cases, the scorer, the repeats (`runtime_safety.evals.repeats`)
-and the capabilities, harness and manifest it ran with. A release bound to
-two runs takes its deltas from them, and is refused if the 'after' run did
-not evaluate exactly what it locks:
-
-```python
-before = agent.evaluate(baseline=True)
-after = agent.evaluate()
-agent.release(to_version="0.2.0", channel="trial", approver="human:qa@site",
-              evals=(before, after))
-```
-
-From the terminal, `brevet evals` lists the runs and `brevet release
---eval-before <run> --eval-after <run>` binds them. Deltas given without runs
-are recorded as attested by the approver. Production releases need measured
-runs, unless the manifest sets `runtime_safety.evals.allow_attested`. A
-release the gate blocks is recorded too.
-
-### Rollback
-
-Every release keeps a copy of what it shipped in the workspace: the signed
-manifest, the lock and the content of every harness file it named.
-`brevet rollback 0.2.0 --approver human:qa@site` (or `agent.rollback`, or the
-`brevet_rollback` tool) returns the agent to that release as a new signed
-release: the earlier manifest and files come back, and so do its
-capabilities, minus any recalled or decided against since. The release
-record names the version it restores, and the rollback runs on that
-release's channel or a lower one: a wider channel needs a release with its
-own evidence. Files added since that release are set aside in the workspace
-with `--remove-added`, never deleted, and a harness file reached through a
-symlink that leads elsewhere is refused. Code that lives outside the named
-files comes back from version control, and the drift check holds the agent
-until it matches.
-
-### Recalls confirmed where agents run
-
-A recalled rule is withheld from the next task, and the agent's first task
-after the recall records a `brevet.recall_ack`. An agent set not to take
-its rules from Brevet (`serve_rules: none`) cannot be shown to have stopped, so outside the shadow
-channel it refuses to run until a release leaves the capability out. In an
-MCP session, `brevet_active` lists recalled rules, the assistant stops
-applying them and confirms with `brevet_acknowledge`; recalls that flagged an
-earlier release and are not in the one served are listed under
-`recalls_to_confirm` and confirmed the same way. `brevet recalls` shows each
-recall with the agents still to confirm it. To remove a byte-identical copy
-of a rule without recalling its content, recall the copy with
-`--reason-class duplicate`: the copy that stays keeps serving.
-
-### The tool broker
-
-The manifest declares the agent's tools in four tiers, the read/act
-contract, and the broker checks the agent's tool calls against them:
-
-```yaml
-bindings:
-  tools:
-    read: [search, "mcp__github__get_*"]   # always allowed
-    suggest: [draft_reply]                 # always allowed
-    act: [send_email]                      # trial and production, never shadow
-    controlled_act: [issue_refund]         # production, with a person's grant per call
-```
-
-Declaring any tool switches the broker on; an undeclared tool is then
-refused. `runtime_safety.loop.budgets` caps tool calls and tool errors per
-task (`max_tool_calls`, `max_tool_errors`). Refusals and every act or controlled_act call are recorded as
-`brevet.tool_call` envelopes, with the person who granted the call. The
-broker reaches the tools of Claude Agent SDK, OpenAI Agents (agents used as
-tools included), LangChain and LangGraph (subgraphs included), Pydantic AI
-(toolsets and MCP servers included) and AutoGen agents, and any agent with a
-`tools` list, including tools added after wrapping; a refused call returns
-the refusal to the model, which carries on. `@agent.tool` guards tools in
-your own code, and `brevet.wrap(..., grantor=...)` supplies grants for
-controlled_act calls. In Claude Code, `brevet hook` applies the tiers and the
-channel of the latest release, never unreleased edits to `agent.yaml`, as a
-PreToolUse hook: it asks you before a controlled_act call, records your
-grant through the PostToolUse hook, and refuses any call it cannot check,
-including every call while the evidence chain does not replay or does not
-match its anchors.
-
-### An anchored evidence chain
-
-After every governing step, Brevet writes the chain's head to anchors outside
-the workspace, so a chain that is cut short, rewritten or replaced is
-detected even though it replays cleanly:
-
-```yaml
-runtime_safety:
-  evidence:
-    anchors:
-      - file:/Volumes/audit/brevet-anchors.jsonl   # another disk or a synced folder
-      - chap:wsp_audit@https://chap.example.org     # a CHAP coordinator's audit log
-```
-
-`BREVET_ANCHORS` and `~/.config/brevet/anchors` add anchors from outside the
-workspace, where an agent that can rewrite it cannot remove them. Each anchor
-names the workspace by an identity kept in `~/.config/brevet/workspaces.json`,
-so replacing the workspace, even under another agent name, is caught.
-`brevet anchor` writes the head on demand, `brevet verify` checks it, and a
-wrapped agent (which also replays the chain whenever it changed), the Claude
-Code hook and `brevet_active` refuse a chain that no longer holds its
-anchored heads. When you add an anchor to a workspace that already has
-history, run `brevet anchor` once so the history is anchored from the start.
-A head that could not be written waits in the workspace and goes with the
-next one; `brevet verify` and `brevet_active` show how many governing steps
-are waiting.
-
-### Consent
-
-`runtime_safety.dream.consent_scope: consented_sources_only` limits the
-dream cycle to the overrides of the workspace owner and the identities listed
-under `consented`; `all_recorded`, the default, learns from every override.
-`brevet consent withdraw --participant human:rev@site --issued-by
-human:qa@site` stops learning from a participant and recalls every capability
-built on their overrides.
-
-### The governed-adaptation profile
-
-`brevet benchmark` scores the workspace's lineage on the four axes of
-[BENCHMARK.md](BENCHMARK.md): improvement, regression discipline, lineage
-completeness and recall compliance, with the candidates promoted, rejected
-and held and the releases blocked at the gate beside them.
-
-## The worked example
-
-[examples/pump_vibration.py](examples/pump_vibration.py) runs the README's
-example from the first override to the recall. Running it prints:
+[examples/pump_vibration.py](examples/pump_vibration.py) runs the README's example from the first
+override to the recall. Running it prints:
 
 ```text
 1. Work and override: 4 overrides recorded from 5 drafts (1 draft accepted as it was).
@@ -370,35 +125,7 @@ example from the first override to the recall. Running it prints:
    Records are in <temporary folder>
 ```
 
-## What is in the box
-
-- **The harness as data.** `agent.yaml`, the manifest, holds the agent's
-  instructions, tools, loop policy, memory bindings and safety settings in
-  five layers. It is versioned and signed at every release.
-- **One capability object for everything learned.** Prompt rules, skills,
-  tool bindings, eval cases, escalation rules and memory bindings share one
-  structure, one authority ladder and one recall mechanism.
-- **Override-compiled evals.** `agent.evaluate()` replays the overrides as
-  tests, so no separate labelling project is needed. Cases are sorted by
-  content hash and dealt alternately into the held-in and held-out halves.
-- **A bill of materials for every release.** `capabilities.lock` lists what
-  the release knows, where each capability came from, the hash of its exact
-  content and who approved it, and beside that the harness it runs with. The
-  release signature covers the lock's digest.
-- **Optional model assist.** `brevet dream --assist ollama` lets a local
-  model word candidates more clearly. Its output is always a draft, every use
-  is logged, and Brevet works fully without it.
-- **CHAP mirroring.** Set `runtime_safety.evidence.ledger: chap:<workspace>`
-  in `agent.yaml` and install the extra with `pip install "brevet[chap]"`.
-  Every envelope the workspace writes, from a wrapped agent, the MCP server
-  or the command line, is then also mirrored to a CHAP coordinator running
-  alongside, with its own database in the working directory. To use a
-  coordinator on another machine, write `chap:<workspace>@<url>` (or set
-  `BREVET_CHAP_URL`); envelopes queue in an outbox while the connection is
-  down. Evidence imported from CHAP is not sent back. The local evidence
-  chain remains the record of reference.
-
-## Supported frameworks
+## Connect an agent
 
 <p align="center">
   <picture>
@@ -407,12 +134,11 @@ example from the first override to the recall. Running it prints:
   </picture>
 </p>
 
-`brevet.wrap()` works out which framework built the agent from the agent
-object itself. The framework keeps running the agent; Brevet keeps the
-records.
+`brevet.wrap()` works out from the object which framework built it. The framework keeps running the
+agent.
 
 | Framework | How to wrap it |
-|---|---|
+| --- | --- |
 | LangGraph | `brevet.wrap(compiled_graph)` |
 | Claude Agent SDK | `brevet.wrap(sdk_client)` |
 | DeepAgents | `brevet.wrap(deep_agent)` |
@@ -424,8 +150,7 @@ records.
 | OpenAI Agents SDK | `brevet.wrap(agent)` |
 | any Python function | `brevet.wrap(fn)` |
 
-Another framework needs one adapter class, registered with
-`brevet.register_adapter`:
+No framework is a dependency of Brevet. Another framework needs one adapter class:
 
 ```python
 @brevet.register_adapter("myfw", prefixes=("myfw",))
@@ -434,126 +159,542 @@ class MyAdapter(brevet.BaseAdapter):
         return self.target.do(task), [{"step": "do"}]
 ```
 
-No framework is ever a required dependency: adapters check the shape of the
-object they are given, and the tests use stand-ins rather than the real
-frameworks. Outside the shadow channel, a wrapped agent runs only the latest
-release on its evidence chain: the manifest must be that release, its
-signature must verify against the key the chain recorded, and its
-`capabilities.lock` must be the lock the release names. An edit made after a
-release, a re-signed manifest or a restored older release stops the agent
-instead of running unrecorded, and so does a renamed agent with no release
-of its own. A running agent picks up a release made from another process,
-such as `brevet release` or `brevet approve`, at its next run. Keep one agent
-per folder: agents in the same folder share its `capabilities.lock`.
+### The manifest
+
+`agent.yaml`, the manifest, says who answers for the agent and how Brevet governs it.
+`brevet init --owner human:alice@example.com` writes one beside a new `.brevet/` folder, the
+workspace. Without one, `brevet.wrap()` writes a starter manifest inside the workspace. A manifest
+needs only the settings you want to change:
+
+```yaml
+agent: equipment_triage
+identity_policy:
+  owner: human:alice@example.com
+  mission_group: mission_group:quality_team
+bindings:
+  harness_files: [prompts/, skills/]
+  tools:
+    read: [search]
+    act: [open_ticket]
+```
+
+A release writes the version, the channel, and the signature into the file, and keeps your comments.
+[Settings in agent.yaml](#settings-in-agentyaml) lists what Brevet acts on. Keep one agent in a
+folder, since agents in the same folder share its `capabilities.lock`.
+
+### Channels
+
+| Channel | What it is for | What changes |
+| --- | --- | --- |
+| `shadow` | Watching a version beside the work | Tools that act are refused. A release needs no eval evidence, and the agent also runs before its first release |
+| `trial` | Limited use | The release must pass the conservative gate, and the agent runs only that release |
+| `production` | Full use | As trial. The gate's numbers must come from eval runs, and `controlled_act` tools may run |
+
+On trial and production, a wrapped agent runs only the latest release on its evidence chain. The
+manifest must be the one released, with a signature that verifies against the key on the chain, and
+the lock must be the one the release names. An edit made since, a manifest signed again, an older
+release put back, and a new agent name without a release each stop the agent. A running agent picks
+up a release that another process made at its next task.
+
+### The rules an agent receives
+
+With each task, a wrapped agent receives the governed rules of its release, on every channel. Brevet
+first checks the evidence chain, its anchors, the release's approvals, and the lock, and it serves
+each rule as it was released. When a check fails, an agent on trial or production stops. On shadow
+it runs without the rules and warns you.
+
+A function that takes a context argument finds the rules in `context["brevet"]["rules"]`. Every
+other agent gets them as a block before the task text. `runtime_safety.serve_rules` sets this to
+`context`, `prompt`, or `none`.
+
+A rule is served only inside its validity window and only where its conditions match the task. Its
+scope (task family, domain, model family, operating mode) counts where the task states it. A
+restriction (role, risk class, environment) and a trigger hold only where the task establishes them,
+so a rule for high-risk work is left out of a task whose risk is unknown. An exclusion found in the
+task's text vetoes the rule. Pass these conditions with the task:
+
+```python
+agent.run("Pump P-301: vibration high during cleaning", task_family="equipment_triage",
+          context={"role": "reliability_engineer", "risk_class": "high"})
+```
+
+Each task records which rules it was given.
+
+## Signed approvals
+
+Anyone can type an identity such as `human:alice@example.com`, and so can an agent that calls
+Brevet's tools. Signed approvals prove who decided. Once a workspace registers its first approver,
+every dawn decision, release, rollback, and recall must be signed with a key that no agent holds.
+
+```console
+brevet approver add --identity human:alice@example.com --group mission_group:quality_team
+brevet dawn --decide cap_123:promote --approver mission_group:quality_team
+brevet approve req_7f3a9c2e41d0
+```
+
+- **Keys belong to people.** `brevet approver add` creates an Ed25519 key, encrypted with a
+  passphrase, in `~/.config/brevet/approvers/`, outside every workspace. With `--ssh-key` a person
+  uses their own Ed25519 SSH key, which must have a passphrase too. That needs
+  `pip install "brevet[ssh]"`.
+- **Anyone may ask, and an approver signs.** An agent can request a decision over MCP. Nothing
+  changes until the people it needs have run `brevet approve`. The command shows the whole decision,
+  such as the text of a rule or what a release would change, and then asks for the passphrase.
+  `--all` goes through the requests that wait for you, and `--decline` closes one.
+- **A signature covers one decision, on one chain, once.** For a promotion it covers the
+  capability's content, kind, and conditions, and the rules it replaces. For a release it covers the
+  lock, the manifest, and the eval evidence. If any of these changes after signing, the decision is
+  refused.
+- **A mission group decides through its members.** A decision taken as `mission_group:<name>` needs
+  one member's signature, or as many as `brevet approver threshold` sets.
+- **The register is on the evidence chain.** The first approver registers themselves. Each later
+  change needs an existing approver's signature, and a new key signs its own registration.
+  `brevet verify` replays the register and checks every signature against it as it stood then. A
+  decision without the signatures it needs counts for nothing.
+- **No member alone can weaken a group.** To change its threshold, add or remove a member, or
+  replace a member's key takes the group's own quorum, and to found another group takes the quorum
+  of one that exists. An approver can withdraw their own key, except the last approver. Once a group
+  has fewer members than its threshold, those who remain can change it.
+
+After you register the first approver, make a signed release. From then on, agents on trial and
+production run, and every agent is served, only releases that carry the signatures.
+
+Register at least two approvers, so that one can replace the other's lost key. In a group, set the
+threshold below the number of members, because a group that needs everyone cannot replace a lost
+key.
+
+### Whose key it is
+
+Name a source your organisation already trusts, and Brevet checks each key against it when a person
+registers, in `brevet approver list`, and in `brevet verify`:
+
+```yaml
+runtime_safety:
+  approvals:
+    allowed_signers: ./allowed_signers   # an OpenSSH allowed-signers file, as git uses
+    github: true                         # the key must be one GitHub publishes for the person
+    github_org: example-org              # and the account a public member of this organisation
+```
+
+With `github`, each approver names their account through `--github`. Brevet reads this block from
+the released manifest, so a change to it counts once it is released. To set the source from outside
+the workspace, put the same settings in `~/.config/brevet/approvals.yaml`, or name an
+allowed-signers file in `BREVET_ALLOWED_SIGNERS`. Where the manifest is neither beside the workspace
+nor inside it, name it with `--manifest-path`.
+
+## The harness under change control
+
+The harness is everything besides the learned capabilities that decides what the agent does: its
+instructions, skills, tools, settings, and libraries. A release locks a digest of each part it can
+see beside the capabilities. The content itself stays out of the lock.
+
+- **Files you name** under `bindings.harness_files`: prompts, skills, tool code, `CLAUDE.md`, an MCP
+  configuration. Hidden files count, and so do folders reached through a link. `.brevet/`, `.git/`,
+  `node_modules/`, and folders named `venv` or `.venv` are left out. A release names every pattern
+  that matches no file.
+- **The running agent**, as far as its object shows it: code, instructions, model, settings, tools
+  with their schemas and functions, MCP servers, sub-agents, and graph structure. The values a
+  function closes over and the attributes of an object of your own class count as they were when the
+  agent was wrapped. API keys and tokens count by name, so a new one is no change. Name the files
+  that define prompts and tools a framework keeps out of sight, as a compiled graph can.
+- **Library versions**: Brevet, Python, and the framework's packages. Framework code is recorded by
+  name, so an upgrade shows here. Any other code, your installed packages included, is hashed.
+
+```yaml
+bindings:
+  harness_files: [prompts/, skills/, CLAUDE.md, .mcp.json]
+runtime_safety:
+  harness:
+    on_drift: block                  # a changed file or agent component stops the run
+    env: record                      # a changed library version is recorded
+    ignore: ["agent:state:run_id"]   # a value that differs with every start of the program
+```
+
+A release made in Python with `agent.release()` locks all three. `brevet release` and the MCP server
+cannot see the running agent. They lock the files you name and carry over what the last release from
+Python locked of the agent, so the lock of a first release made there lists files alone, or nothing
+where you name none. Release a change to the agent's own code from Python.
+
+Before each run, the wrapped agent takes the same inventory and compares it with its release. A
+difference is called drift, and each new one is recorded once as `brevet.drift`. The settings above
+are the defaults for trial and production, and an `on_drift` or `env` that Brevet does not recognise
+blocks. On shadow, drift is recorded and the agent runs. So does `agent.evaluate()`, since
+evaluating a change is how it earns a release. `brevet harness` and `brevet_harness` show what the
+release locked and which of the files you named have changed.
+
+## Running in production
+
+### Releases bound to their evals
+
+`agent.evaluate(baseline=True)` runs the eval cases against the current release, and
+`agent.evaluate()` against what the next one would ship. Each run records the cases, the scorer, the
+repeats, and the capabilities, harness, and manifest it ran with. A release bound to two runs takes
+its numbers from them:
+
+```python
+before = agent.evaluate(baseline=True)
+after = agent.evaluate()
+agent.release(to_version="0.2.0", channel="trial", approver="human:qa@example.com",
+              evals=(before, after))
+```
+
+The release is refused when the first run evaluated something other than the current release, or the
+second something other than what this one locks. In a terminal, `brevet evals` lists the runs and
+`brevet release --eval-before <run> --eval-after <run>` binds them.
+
+Cases are sorted by content hash and dealt in turn into a held-in and a held-out half. The
+**conservative gate** passes when neither half got worse and at least one got better. Losses and
+gains can still cancel within a half, so look at the cases that failed as well. The default scorer
+passes an answer that holds the same decision words as the expert's final.
+`agent.evaluate(scorer=...)` takes your own.
+
+Without runs, give both deltas yourself. They are recorded as attested by the approver, and
+production accepts them only where the manifest sets `runtime_safety.evals.allow_attested`. A
+release that the gate blocks is recorded as `brevet.gate`.
+
+Declare the agent's tools before you evaluate it. The [broker](#the-tool-broker) then refuses every
+tool that acts, whatever the channel, so an evaluation performs nothing. It runs the wrapped object
+itself, so an agent that keeps a history between tasks also keeps what it was given there. Wrap a
+separate instance to evaluate such an agent.
+
+### Rollback
+
+Each release leaves a copy of its manifest, its lock, and every harness file it named in the
+workspace. `brevet rollback 0.2.0 --approver human:qa@example.com`, `agent.rollback()`, and
+`brevet_rollback` return the agent to it as a new signed release:
+
+- The manifest, the files, and their modes come back. The capabilities come back as that release
+  shipped them, with their layer and conditions, except those recalled or decided against since.
+- The new release names the version it restores. It runs on that release's channel or a lower one.
+- A file added since then stops the rollback unless `--remove-added` sets it aside. An edit that is
+  in no release is set aside before the file is replaced. Set-aside files stay in the workspace.
+- Code outside the named files comes back from version control. The drift check holds the agent
+  until it matches.
+
+### Recalls confirmed where agents run
+
+A recalled rule leaves the next task of a running agent. That task tells the agent to stop applying
+the rule, in case it still holds it from earlier, and records a `brevet.recall_ack`. With
+`serve_rules: none`, Brevet cannot withhold the rule. On trial and production such an agent then
+refuses to run until a release leaves the capability out.
+
+In an MCP session, `brevet_active` lists recalled rules, and the assistant confirms them with
+`brevet_acknowledge`. `brevet recalls` shows each recall and the agents that have still to confirm
+it.
+
+A recall withdraws the content under every id that has it. To remove one of two identical copies,
+recall it with `--reason-class duplicate`, and the other keeps serving.
+
+### The tool broker
+
+The manifest declares the agent's tools in four tiers, and the broker checks each call against them:
+
+```yaml
+bindings:
+  tools:
+    read: [search, "mcp__github__get_*"]   # always allowed
+    suggest: [draft_reply]                 # always allowed
+    act: [send_email]                      # on trial and production
+    controlled_act: [issue_refund]         # in production, with a person's grant for each call
+runtime_safety:
+  loop:
+    budgets: {max_tool_calls: 40, max_tool_errors: 5}   # for each task
+```
+
+Declaring one tool switches the broker on. From then on it refuses a tool that no tier declares, and
+a tool that several tiers match takes the strictest. The channel counts for a released manifest, so
+an edited or unreleased one is held to shadow. A refusal goes back to the model, which carries on.
+Refusals and calls to `act` and `controlled_act` tools are recorded as `brevet.tool_call`, with the
+person who granted the call.
+
+The broker reaches the tools of all the frameworks above, those of sub-agents, teams, and MCP
+servers included, and any agent with a `tools` list. A tool that the model's provider runs is out of
+its reach. The agent runs with one only if it is declared under `read` or `suggest`. `@agent.tool`
+guards functions in your own code, and `brevet.wrap(..., grantor=...)` supplies the grants.
+
+In Claude Code, register `brevet hook` as the PreToolUse and the PostToolUse hook. It applies the
+tiers and the channel of the latest release, asks you before a `controlled_act` call, and refuses
+any call it cannot check, as when the evidence chain does not verify. There `max_tool_calls` counts
+for the whole session.
+
+### An anchored evidence chain
+
+Replaying the chain finds any edit that breaks a link. A chain that was cut short, rewritten, or
+replaced as a whole replays cleanly, so Brevet can also write its head to anchors outside the
+workspace after every governing step:
+
+```yaml
+runtime_safety:
+  evidence:
+    anchors:
+      - file:/Volumes/audit/brevet-anchors.jsonl   # another disk, or a synced folder
+      - chap:wsp_audit@https://chap.example.org    # a CHAP coordinator's audit log
+```
+
+`BREVET_ANCHORS` and `~/.config/brevet/anchors` add anchors from outside the workspace, where an
+agent that can rewrite the workspace cannot remove them. Each anchor names the workspace by an
+identity kept in `~/.config/brevet/workspaces.json`, so a replaced workspace is caught under any
+agent name.
+
+Wrapped agents, the Claude Code hook, `brevet_active`, and `brevet verify` refuse a chain that no
+longer holds its anchored heads, and no decision is recorded on it. When you add an anchor to a
+workspace that has history, run `brevet anchor` once. A head that could not be written waits in the
+workspace and goes with the next one, and `brevet verify` says how many steps are waiting.
+
+### Consent
+
+`runtime_safety.dream.consent_scope: consented_sources_only`, which `brevet init` writes, lets the
+dream cycle learn from the workspace owner and the people listed under `consented`, and from nobody
+until one of them is named. `all_recorded`, the default without the setting, learns from every
+override.
+
+`brevet consent withdraw --participant human:rev@example.com --issued-by human:qa@example.com` stops
+learning from a person and recalls every capability built on their overrides. Where decisions are
+signed, it asks for the signatures on those recalls.
+
+### The governed-adaptation profile
+
+`brevet benchmark` scores a workspace on the four axes of [BENCHMARK.md](BENCHMARK.md): improvement,
+regression discipline, lineage completeness, and recall compliance. It counts the candidates
+promoted, rejected, and held, and the releases the gate blocked, beside them.
 
 ## The MCP server
 
-`brevet mcp` serves the loop to any MCP client, such as Claude Desktop, Claude
-Code or Cursor. Clients may start servers from any directory, so point
-`BREVET_HOME` at a folder that holds `agent.yaml` and `.brevet/`:
+`brevet mcp` serves the loop to any MCP client, such as Claude Desktop, Claude Code, or Cursor.
+Create the workspace first, then point `BREVET_HOME` at the folder that holds `agent.yaml` and
+`.brevet/`, since a client may start the server from any directory:
+
+```console
+uvx brevet init --directory ~/my-agent --owner human:alice@example.com
+```
 
 ```json
 {"mcpServers": {"brevet": {
   "command": "uvx", "args": ["brevet", "mcp"],
-  "env": {"BREVET_HOME": "/path/to/workspace"}}}}
+  "env": {"BREVET_HOME": "/Users/alice/my-agent"}}}}
 ```
 
 | Tool | What it does |
-|---|---|
-| `brevet_record` | records a draft and the expert's final; a difference becomes an override |
-| `brevet_chap_ingest` | imports CHAP review verdicts as overrides |
-| `brevet_dream` | runs the dream cycle |
-| `brevet_dawn_pending` | lists the candidates awaiting a dawn decision |
-| `brevet_dawn_decide` | records one dawn decision under a human or mission-group identity |
-| `brevet_release` | signs and records a release, bound to eval runs or with attested deltas, with the conservative gate for trial and production |
-| `brevet_rollback` | returns the agent to an earlier release as a new signed release |
-| `brevet_recall` | recalls a capability and flags the releases that shipped it |
-| `brevet_active` | serves the governed rules of the latest release, after checking the chain and its anchors, the approvals, the lock, the signature, and each rule's content and conditions; lists recalled rules |
-| `brevet_acknowledge` | confirms that the session stopped applying recalled rules |
-| `brevet_status` | reports the version, capabilities by layer, the dawn queue, chain health, signing, the harness, anchors and open recalls |
-| `brevet_harness` | shows the release's harness bill of materials and which named files changed since |
-| `brevet_anchor` | writes the chain's head to its anchors outside the workspace |
-| `brevet_verify` | replays the evidence chain, checks it against its anchors and checks every approval signature |
+| --- | --- |
+| `brevet_active` | Serves the governed rules of the latest release, after the checks below, and lists recalled ones |
+| `brevet_acknowledge` | Confirms that the session stopped applying recalled rules |
+| `brevet_record` | Records a draft and the final a person kept. A difference becomes an override |
+| `brevet_chap_ingest` | Imports CHAP review decisions as evidence |
+| `brevet_dream` | Runs the dream cycle |
+| `brevet_dawn_pending` | Lists the candidates that wait, rules first, with their text |
+| `brevet_dawn_decide` | Records a dawn decision on one candidate, on several, or on all waiting eval cases |
+| `brevet_release` | Signs and records a release, bound to eval runs or with deltas the approver attests |
+| `brevet_rollback` | Returns the agent to an earlier release, as a new signed release |
+| `brevet_recall` | Recalls a capability and flags the releases that shipped it |
+| `brevet_status` | Shows the version, capabilities by layer, what waits at dawn, rules that another rule covers, signing, the harness, anchors, the CHAP mirror, open recalls, and the state of the chain |
+| `brevet_harness` | Shows what the release locked of the harness and which named files changed since |
+| `brevet_anchor` | Writes the head of the evidence chain to its anchors |
+| `brevet_verify` | Replays the evidence chain and checks it against its anchors and every approval signature |
 
-Read-only tools carry the MCP read-only hint, and the dawn, release,
-rollback and recall tools carry the destructive hint, so clients can ask
-before running them. When the workspace requires signed approvals, those
-tools return a request and the command that signs it, and nothing changes
-until a person signs.
-Sessions record corrections only when asked, unless the workspace owner turns
-on automatic capture with `BREVET_AUTO_CAPTURE=1` or
-`runtime_safety.evidence.auto_capture: true` in the manifest.
+`brevet_active` serves a rule only when the chain replays and holds its anchored heads, the lock is
+the one the release recorded, the release signature and its approvals are valid, `agent.yaml` is the
+one released, and the rule's content and conditions are those that were released. When a check on
+the release fails, it serves nothing and says why.
+
+Read-only tools carry MCP's read-only hint. The dawn, release, rollback, and recall tools carry the
+destructive hint, so a client can ask you before it runs them. Where decisions are signed, these
+four return a request and the command that signs it. A call with an argument the tool does not know
+is refused.
+
+Sessions record corrections when you ask them to. To have them record without being asked, set
+`BREVET_AUTO_CAPTURE=1`, or `runtime_safety.evidence.auto_capture: true` in the manifest.
 
 ## Commands
 
 | Command | What it does |
-|---|---|
-| `brevet demo` | runs the whole loop once on synthetic data, offline |
-| `brevet playground` | steps through the loop in a browser |
-| `brevet init` | writes a starter `agent.yaml` and `.brevet/` |
-| `brevet dream` | mines recurring overrides into candidates |
-| `brevet dawn` | lists the dawn queue, or records one decision with `--decide` |
-| `brevet evals` | lists the recorded eval runs, to bind a release to them |
-| `brevet release` | passes the conservative gate, then signs and records a release |
-| `brevet rollback` | returns the agent to an earlier release as a new signed release |
-| `brevet recall` | recalls a capability and flags every release that shipped it |
-| `brevet recalls` | shows each recall and the agents still to acknowledge it |
-| `brevet verify` | replays the evidence chain and checks it against its anchors |
-| `brevet anchor` | writes the chain's head to its anchors outside the workspace |
-| `brevet status` | shows the version, capabilities by layer and chain health |
-| `brevet harness` | shows how many harness components the release locks and any change to the named files |
-| `brevet benchmark` | scores the lineage on the four governed-adaptation axes |
-| `brevet consent withdraw` | stops learning from a participant and recalls what was built on their overrides |
-| `brevet hook` | checks a Claude Code tool call against the tool tiers (PreToolUse and PostToolUse hook) |
-| `brevet chap-ingest` | imports CHAP review verdicts as overrides |
-| `brevet mcp` | serves the loop to an MCP client |
-| `brevet approver` | registers approvers, revokes them and sets mission-group thresholds |
-| `brevet approve` | lists the requests waiting for signatures, or signs them |
-| `brevet version` | prints the installed version |
+| --- | --- |
+| `brevet demo` | Runs the whole loop once on example data, offline |
+| `brevet playground` | Steps through the loop in a browser |
+| `brevet init` | Writes a starter `agent.yaml` and creates `.brevet/` beside it. `--owner` names whose corrections count |
+| `brevet dream` | Mines recurring overrides into candidates and eval cases |
+| `brevet dawn` | Lists the candidates that wait, shows one with `--show`, and records decisions with `--decide` and `--notes` |
+| `brevet evals` | Lists the recorded eval runs |
+| `brevet release` | Passes the gate, then signs and records a release |
+| `brevet rollback` | Returns the agent to an earlier release |
+| `brevet recall` | Recalls a capability and flags the releases that shipped it |
+| `brevet recalls` | Lists the recalls and the agents that have still to confirm them |
+| `brevet approver` | Registers approvers, revokes them, lists them, and sets a group's threshold |
+| `brevet approve` | Lists the requests that wait for signatures, shows and signs them, or declines them |
+| `brevet consent withdraw` | Stops learning from a person and recalls what was built on their overrides |
+| `brevet status` | Shows the version, capabilities by layer, what waits, and the state of the chain and the mirror |
+| `brevet verify` | Replays the evidence chain and checks its anchors, every approval, and the approvers' keys |
+| `brevet anchor` | Writes the head of the evidence chain to its anchors |
+| `brevet harness` | Shows which named files changed since the release |
+| `brevet benchmark` | Scores the workspace on the four governed-adaptation axes |
+| `brevet chap-ingest` | Imports CHAP review decisions as evidence |
+| `brevet mirror` | Sends the envelopes that wait for the CHAP mirror and shows how it stands |
+| `brevet hook` | Checks a Claude Code tool call against the released tiers |
+| `brevet mcp` | Serves the loop to an MCP client |
+| `brevet version` | Prints the installed version |
+
+A command works on `./.brevet` unless `--workdir` names another workspace, and uses the manifest
+that belongs to it. One that finds something wrong exits with status 1, so a script can rely on it.
+`brevet <command> --help` explains the options.
+
+## Settings in agent.yaml
+
+These are the settings that Brevet acts on. The manifest can hold more, such as the model policy or
+the loop policy, for you and your framework to read. A release signs all of it. The
+[schema](schemas/agent_manifest.schema.json) describes every field.
+
+| Setting | What it does | Without it |
+| --- | --- | --- |
+| `agent` | Names the agent. Its releases are recorded under this name | required |
+| `identity_policy.owner` | The person who answers for the agent, and whose corrections count | nobody is named |
+| `identity_policy.mission_group` | The group, or groups, that may promote to Controlled | any mission group |
+| `bindings.harness_files` | Files and folders to put under change control | none |
+| `bindings.tools` | The four tool tiers | the broker is off |
+| `runtime_safety.loop.budgets` | `max_tool_calls` and `max_tool_errors` for each task | no cap |
+| `runtime_safety.serve_rules` | How rules reach the agent: `context`, `prompt`, or `none` | worked out from the agent |
+| `runtime_safety.harness` | `on_drift`, `env`, and `ignore` | `block`, `record`, and nothing ignored |
+| `runtime_safety.evals.repeats` | How often each eval case runs | 1 |
+| `runtime_safety.evals.allow_attested` | Accepts attested deltas in production | `false` |
+| `runtime_safety.dream` | `enabled`, `eval_cases`, `consent_scope`, and `consented` | on, with eval cases, from every override |
+| `runtime_safety.approvals` | `allowed_signers`, `github`, and `github_org` | keys are not checked against a source |
+| `runtime_safety.evidence.ledger` | Another file for the evidence chain, or a CHAP workspace to mirror it to | `ledger.jsonl` in the workspace |
+| `runtime_safety.evidence.anchors` | Where the head of the chain is anchored | nowhere |
+| `runtime_safety.evidence.capture_overrides` | `false` records no corrections | `true` |
+| `runtime_safety.evidence.auto_capture` | Has MCP sessions record corrections without being asked | `false` |
+
+A release warns about a top-level setting it does not know. Start the name with `x-` to keep a note
+of your own there.
+
+## Working with CHAP
+
+[CHAP](https://github.com/BrightbeamAI/chap) records the work that people and agents share. Brevet
+uses it in two directions.
+
+### Learning from CHAP reviews
+
+`brevet chap-ingest <source>` turns the review decisions in a CHAP workspace into evidence. The
+source is an audit file or folder, a coordinator's `.db` file, or the URL of a served coordinator
+with `--workspace`. An override keeps its diff, rationale, tags, and `intent_preserved`. A rejection
+becomes an override that reached another decision, and an approval becomes a draft accepted as it
+was.
+
+- Only a person's decisions count. Those of agents and services are counted and left out.
+- Each decision is filed under the kind of its own task, whatever order the tasks were finished in.
+- The import checks the log's hash chain and says whether it verified, failed, or was never there.
+  With `--strict`, it imports nothing unless the chain verified.
+- A cursor remembers how far each log was read, so the import can run every day.
+- Where a session also recorded the correction itself, name the CHAP task with `chap_task` in
+  `brevet_record`, and the two count as one judgement. Without that link, the import skips a record
+  that is the same and reports how many look alike.
+
+Reading a coordinator's database leaves it unchanged. A served coordinator that requires signed
+reads needs `pip install "brevet[chap]"`.
+
+### Mirroring the evidence chain to CHAP
+
+With `runtime_safety.evidence.ledger: chap:<workspace>`, every envelope is also written to a CHAP
+workspace, by a coordinator that runs inside Brevet and keeps its store in `.brevet/chap.db`. That
+needs `pip install "brevet[chap]"`. To use a coordinator that is served elsewhere, write
+`chap:<workspace>@<url>`, or set `BREVET_CHAP_URL`.
+
+Give the mirror a CHAP workspace of its own. A CHAP desk server admits only the people and the one
+agent that its `chap.config.json` names, so the server that takes the mirror has to name
+`agent:brevet_runtime` there. Where that workspace requires signatures, Brevet signs with a key of
+its own in `.brevet/keys/`.
+
+The local chain is the record of reference. What cannot be delivered waits in the workspace and
+goes, in order, with the next envelope or with `brevet mirror`, and `brevet status` shows what is
+waiting and why.
 
 ## Governing what Claude itself learns
 
-Claude Desktop and Cowork already learn between sessions through memory, saved
-skills and standing instructions. [examples/claude-cowork](examples/claude-cowork)
-puts that learning under the governed evolution loop in a few minutes. Your
-corrections become overrides, you promote candidates at dawn, and the governed
-rules Claude receives come only from a signed release. Naming Claude's skill
-folders, `CLAUDE.md` and connector settings under `harness_files` puts them
-under change control too: a change shows up at the start of the next
-session, until it is released. In Claude Code, `brevet hook` applies the
-released tool tiers to Claude's tool calls.
+Claude keeps what it learns from you in memory, in saved skills, and in standing instructions.
+[examples/claude-cowork](examples/claude-cowork) puts that learning through the governed evolution
+loop. Your corrections become overrides, you promote candidates at dawn, and the rules Claude
+follows come from a signed release. Name Claude's skill folders, `CLAUDE.md`, and connector settings
+under `harness_files`, and a change to any of them shows at the start of the next session until you
+release it.
 
 ## Where Brevet fits
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/suite-dark.svg">
-    <img src="docs/assets/suite-light.svg" alt="CHAP records what happened, Metis captures what experts know, and Brevet governs how the agent changes" width="860">
+    <img src="docs/assets/suite-light.svg" alt="CHAP records what happened, Metis captures what experts know, and Brevet governs how the agent changes." width="860">
   </picture>
 </p>
 
 | Project | Question it answers | What it owns |
-|---|---|---|
-| [CHAP](https://github.com/BrightbeamAI/chap) | What happened between people and agents? | the record of tasks, drafts, reviews and decisions |
-| [Metis](https://github.com/BrightbeamAI/metis) | What do our experts know that is not written down? | experts' know-how, captured as governed memory |
-| **Brevet** | How does the agent change, and on whose approval? | approvals, capability state and recalls |
+| --- | --- | --- |
+| [CHAP](https://github.com/BrightbeamAI/chap) | What happened between people and agents? | The record of tasks, drafts, reviews, and decisions |
+| [Metis](https://github.com/BrightbeamAI/metis) | What do our experts know that is not written down? | Experts' know-how, captured as governed memory |
+| **Brevet** | How does the agent change, and on whose approval? | Approvals, the state of each capability, and recalls |
 
-The three are designed to work together, and each owns its own records.
-Brevet's evidence envelopes follow CHAP's envelope model, so Brevet writes
-CHAP-compatible evidence and can mirror it to a live CHAP coordinator;
-`brevet chap-ingest` imports CHAP review decisions as overrides. Brevet's
-capability object extends the tuple Metis uses for tacit fragments, adding a
-`kind` field. For `memory_fragment` capabilities, Metis stays the system of
-record; Brevet records only the binding and its approval.
+Each project owns its records, and Brevet runs without the other two. It writes CHAP-compatible
+evidence, learns from CHAP's review decisions, and can mirror its chain to a live CHAP coordinator.
+Its capability object extends the tuple that Metis uses for tacit fragments with a `kind`. For a
+`memory_fragment` capability, Metis stays the system of record, and Brevet records the binding and
+its approval.
 
-## What Brevet is not
+## What Brevet stores, and where
 
-Brevet is not an agent framework. It does not let an agent improve itself
-without oversight: candidates have no authority until a human or mission
-group promotes them, and approvals under machine identities are refused. It
-is not a monitoring tool either: it learns only from the overrides its
-consent scope allows, and Evidence-layer material never influences the
-agent.
+Everything is in the workspace, `.brevet/` by default. `brevet.wrap(..., workdir=...)` and
+`--workdir` name another folder. Brevet creates it readable only by you, with a `.gitignore` that
+keeps it out of version control.
+
+```
+.brevet/
+├── ledger.jsonl              the evidence chain, one envelope on each line
+├── capabilities.jsonl        the capability store; the latest line for an id counts
+├── approvals.jsonl           requests and the signatures they have so far
+├── keys/                     the signing key, created at the first release
+├── releases/<version>.json   what each release shipped: manifest, lock, and file digests
+├── objects/                  the content of released harness files, by digest
+├── set-aside/                files and edits a rollback moved out of the way
+├── agent.yaml                a starter manifest, where none was supplied
+├── publishing.json           a release whose files are being written
+├── anchor_outbox.jsonl       chain heads that wait for an anchor
+├── chap.db                   the store of an embedded CHAP coordinator
+├── chap_outbox.jsonl         envelopes that wait for the CHAP mirror
+├── chap_refused.jsonl        envelopes that CHAP can never take
+├── chap_cursor.json          how far each CHAP source was imported
+├── *.torn                    lines that a full disk or a killed process cut off
+└── *.lock                    locks that let processes take turns
+```
+
+`capabilities.lock` is written beside the manifest. Never commit `.brevet/`, which holds a private
+key and the evidence of real work. Approver keys are kept elsewhere, in each person's
+`~/.config/brevet/approvers/`.
+
+Several processes can work on one workspace, such as an MCP server, a nightly job, and the command
+line. They take turns, and a decision is written to the chain before anything else, so a process
+that stops halfway leaves nothing half decided. Use the same version of Brevet in all of them.
+
+## Evidence envelopes
+
+Envelopes are only ever appended. Each is linked to the one before it by
+`chain_hash = sha256(canonical(envelope) ‖ prev_hash)`, and names the runtime that wrote it, so
+replay applies the rules the envelope was written under.
+
+| Envelope | Written when |
+| --- | --- |
+| `brevet.task` | the agent is given a task |
+| `brevet.artefact` | the agent produces a draft, fails, or has a draft accepted as it was |
+| `brevet.override` | an expert's correction is recorded |
+| `brevet.candidate` | the dream cycle proposes a candidate rule |
+| `brevet.model_assist` | a local model helps to word a candidate |
+| `brevet.promotion` | a decision is taken at the dawn gate, whatever its outcome |
+| `brevet.eval_run` | the eval cases run |
+| `brevet.gate` | the conservative gate blocks a release |
+| `brevet.release` | a version is released |
+| `brevet.recall` | a capability is recalled |
+| `brevet.recall_ack` | an agent or a session confirms that it stopped using a recalled capability |
+| `brevet.approver` | an approver is registered or revoked, or a group's threshold changes |
+| `brevet.request` | a request that has signatures is closed without being applied |
+| `brevet.drift` | the harness differs from its release in a new way |
+| `brevet.tool_call` | the broker refuses a call, or allows an `act` or `controlled_act` call |
+| `brevet.consent` | a person withdraws consent |
+
+Eval cases enter the store when the dream cycle compiles them, and the chain when someone decides on
+them.
 
 ## How the repository is organised
 
@@ -561,128 +702,47 @@ agent.
 brevet/
 ├── brevet/                   the Python package
 │   ├── shell.py              brevet.wrap() and the agent object it returns
-│   ├── adapters.py           framework adapters and the adapter registry
-│   ├── evidence.py           harvests overrides from drafts and finals
-│   ├── delta.py              the dream cycle: mines overrides into candidates
-│   ├── lifecycle.py          the dawn gate, releases and recall
-│   ├── evals.py              override-compiled evals; the conservative gate
-│   ├── runner.py             runs the evals before and after a change
-│   ├── ledger.py             the hash-linked evidence chain
-│   ├── canonical.py          content hashing and Ed25519 signing
-│   ├── identity.py           which identities may decide
-│   ├── approvals.py          approver keys, identity checks and signed approvals
-│   ├── harness.py            the harness bill of materials and the drift check
-│   ├── serving.py            the governed rules an agent may follow, checked
+│   ├── adapters.py           framework adapters and their registry
 │   ├── broker.py             the tool broker and the Claude Code hook
-│   ├── releases.py           publishing, the release archive and rollback
+│   ├── harness.py            the harness inventory and the drift check
+│   ├── _harness_0_4.py       the inventory as 0.4.0 took it, for the locks it wrote
+│   ├── serving.py            the rules an agent may follow, checked
+│   ├── evidence.py           overrides, worked out from drafts and finals
+│   ├── delta.py              the dream cycle
+│   ├── assist.py             optional help from a local model
+│   ├── lifecycle.py          the capability store, the dawn gate, releases, and recall
+│   ├── replay.py             which decisions on the chain count, and who took them
+│   ├── releases.py           publishing, the release archive, and rollback
 │   ├── recalls.py            recall acknowledgements
-│   ├── anchor.py             anchoring the evidence chain outside the workspace
+│   ├── evals.py              eval cases, the gate, and the binding of runs to releases
+│   ├── runner.py             runs the eval cases
+│   ├── approvals.py          approver keys, requests, and identity checks
+│   ├── identity.py           which identities may decide
 │   ├── consent.py            consent scope and withdrawal
+│   ├── ledger.py             the evidence chain
+│   ├── anchor.py             anchors outside the workspace
+│   ├── canonical.py          hashing and Ed25519 signing
+│   ├── workspace.py          opening a workspace and finding its manifest
+│   ├── workdir.py            folders, permissions, locks, and safe writes
+│   ├── models.py             the records as Python objects
+│   ├── display.py            decisions as plain text for a person to read
+│   ├── chap_client.py        calls to a CHAP coordinator, embedded or served
+│   ├── chap_bridge.py        the CHAP mirror
+│   ├── chap_log.py           reading a CHAP audit log
+│   ├── chap_evidence.py      importing CHAP review decisions
 │   ├── benchmark.py          the governed-adaptation profile
-│   ├── workdir.py            workspace location, permissions and file locks
-│   ├── models.py             data models matching the schemas
-│   ├── assist.py             optional local model assist
-│   ├── chap_bridge.py        mirrors envelopes to a CHAP coordinator
-│   ├── chap_evidence.py      imports CHAP review decisions as overrides
 │   ├── mcp_server.py         the loop as MCP tools
-│   ├── playground.py         the loop, stage by stage, in a browser
-│   ├── demo.py               the end-to-end demonstration
-│   └── cli.py                the `brevet` command
-├── schemas/                  the five JSON Schemas that define the records
+│   ├── playground.py         the loop in a browser, step by step
+│   ├── demo.py               the loop on example data
+│   └── cli.py                the brevet command
+├── schemas/                  the JSON Schemas of the records
 ├── examples/
-│   ├── pump_vibration.py     the worked example from the README
-│   └── claude-cowork/        governing what Claude itself learns
+│   ├── pump_vibration.py     the README's example
+│   └── claude-cowork/        governing what Claude learns
 ├── docs/
-│   ├── demo.html             the interactive tour
-│   └── assets/               the diagrams, in light and dark versions
-├── scripts/
-│   ├── make_diagrams.py      regenerates the diagrams
-│   ├── embed_demo_assets.py  refreshes the diagrams embedded in docs/demo.html
-│   └── make_pypi_readme.py   writes README_PYPI.md for PyPI
-├── tests/                    the test suite; runs offline
-├── server.json               the MCP Registry entry
-└── README.md · ABOUT.md · GLOSSARY.md · SPEC.md · BENCHMARK.md
+│   ├── demo.html             the guided tour
+│   └── assets/               the figures, in light and dark versions
+├── scripts/                  generate the figures, the tour's copies of them, and the PyPI README
+├── tests/                    the test suite, which runs offline
+└── server.json               the MCP Registry entry
 ```
-
-## What Brevet stores, and where
-
-`brevet.wrap()` keeps everything in a working directory, `.brevet/` by default
-(change it with `workdir=`). Brevet creates it readable only by you, with a
-`.gitignore` that keeps it out of version control:
-
-```
-.brevet/
-├── agent.yaml                the manifest, if none was supplied
-├── capabilities.lock         the latest release's lock, beside the manifest
-├── ledger.jsonl              the evidence chain: one envelope per line
-├── capabilities.jsonl        the capability store; latest line per id wins
-├── keys/brevet_ed25519.pem   the signing key, created at the first release
-├── approvals.jsonl           decisions waiting for approver signatures
-├── releases/<version>.json   what each release shipped: manifest, lock, file digests
-├── objects/                  the content of released harness files, stored by digest
-├── set-aside/                files a rollback moved out of the way, never deleted
-├── anchor_outbox.jsonl       chain heads waiting to reach an anchor
-├── chap_cursor.json          how far each CHAP source has been imported
-├── chap.db                   an embedded CHAP coordinator's store, if used
-├── chap_outbox.jsonl         envelopes waiting to be mirrored to CHAP
-└── *.lock                    short-lived locks that let processes share files
-```
-
-When a manifest path is given, `agent.yaml` and `capabilities.lock` live
-beside it instead. Never commit `.brevet/`: it holds a private key and the
-evidence of real work. Approver keys never live here; each person keeps
-theirs in `~/.config/brevet/approvers/`.
-
-## Evidence envelopes
-
-Every envelope is appended, never edited, and hash-linked to the one before
-it: `chain_hash = sha256(canonical(envelope) ‖ prev_hash)`. Each names the
-runtime that wrote it (`"runtime": "brevet/<version>"`), so replay applies to
-every approval record the rules it was written under. Appends take a file
-lock, so several processes can share one chain.
-
-| Envelope | Appended when |
-|---|---|
-| `brevet.task` | the agent is given a task |
-| `brevet.artefact` | the agent produces a draft |
-| `brevet.override` | an expert's correction is recorded |
-| `brevet.candidate` | the dream cycle proposes a candidate |
-| `brevet.model_assist` | a local model helps word a candidate |
-| `brevet.promotion` | a decision is made at the dawn gate |
-| `brevet.eval_run` | the evals run |
-| `brevet.release` | a new version is released |
-| `brevet.recall` | a capability is recalled |
-| `brevet.approver` | an approver is registered or revoked, or a group threshold changes |
-| `brevet.drift` | the harness differs from its release, recorded once for each new state |
-| `brevet.recall_ack` | a running agent or session confirms it stopped using a recalled capability |
-| `brevet.tool_call` | the tool broker refuses a call, or allows an act or controlled_act call |
-| `brevet.consent` | a participant withdraws consent |
-| `brevet.gate` | the conservative gate blocks a release |
-
-## The benchmark
-
-Research on self-improving agents mostly measures one thing: whether the
-agent got better. Teams running agents in production need four measures,
-and [BENCHMARK.md](BENCHMARK.md) specifies a governed-adaptation benchmark
-that reports all four side by side: improvement, regression discipline,
-lineage completeness and recall compliance. `brevet benchmark` scores any
-workspace's lineage on the four axes; BENCHMARK.md sets out the datasets and
-the systems to compare.
-
-## Design principles
-
-- **Authority is granted, never grabbed.** Every increase in a
-  capability's authority is a recorded decision by a named human or mission
-  group, signed by them once the workspace registers approvers.
-- **The running agent does not change itself.** It runs one released
-  version. Learning happens between versions, where it can be reviewed.
-- **Overrides are evidence, not truth.** Experts' corrections are the best
-  available record of judgement, but they can be mistaken, so candidates are
-  reviewed at dawn before they gain authority.
-- **No network needed.** The tests, the demonstration and the whole loop run
-  offline. Model assist and CHAP mirroring are optional and fail safely.
-- **Rejection is not deletion.** Rejected and recalled capabilities stay on
-  the evidence chain with their lineage intact.
-- **Prove it from the chain.** Promotions, releases and recalls are all
-  envelopes on the evidence chain, so anyone holding it can replay and check
-  them.
