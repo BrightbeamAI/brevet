@@ -16,6 +16,9 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+#: The ending of the files written beside a file that is being replaced.
+TEMPORARY = ".brevet-tmp"
+
 GITIGNORE = (
     "# Created by Brevet. This folder holds a private signing key and the\n"
     "# evidence of real work, so it stays out of version control.\n"
@@ -173,8 +176,25 @@ def _last_newline(f, end: int) -> int:
 
 def write_atomic(path: str | Path, text: str) -> None:
     """Replace a file in one step, so a process reading it at the same moment
-    sees the old version or the new one, never half of each."""
-    target = Path(path)
-    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, target)
+    sees the old version or the new one, whole. The file keeps its
+    permissions, and a link keeps pointing where it did."""
+    replace_file(Path(path), text.encode("utf-8"))
+
+
+def replace_file(path: Path, data: bytes, mode: int | None = None) -> None:
+    """``write_atomic`` for bytes. ``mode`` sets the permissions; without it
+    they stay as they are."""
+    target = Path(os.path.realpath(path))
+    if mode is None and target.exists():
+        mode = target.stat().st_mode & 0o7777
+    tmp = target.with_name(f".{target.name}.{os.getpid()}{TEMPORARY}")
+    try:
+        tmp.write_bytes(data)
+        if mode is not None:
+            try:
+                tmp.chmod(mode)
+            except OSError:  # pragma: no cover - filesystems without POSIX modes
+                pass
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)

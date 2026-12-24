@@ -5,16 +5,14 @@ some (same recurring reason); `dream()` mines the overrides; the dawn gate
 promotes; `evaluate()` measures before/after; a signed release locks the
 capability in; `recall()` withdraws it; the evidence chain verifies.
 
-No model, no network, no GPU: the "agent" is a deterministic stub, because
-the demo shows the governance loop, not model quality.
+It needs no model, no network and no GPU: the "agent" is a deterministic stub,
+since the demo is about the loop around it.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-
-import yaml
 
 import brevet
 from brevet.models import AgentManifest
@@ -52,12 +50,13 @@ def _human_final(task: str, sev: str) -> str:
 
 
 def run_demo(directory: Path, echo: Callable[[str], None] = print) -> dict:
-    directory.mkdir(parents=True, exist_ok=True)
-    if (directory / ".brevet" / "ledger.jsonl").exists():
-        echo(f"demo: '{directory}' already holds a completed run "
-             f"(the evidence chain is append-only, so the demo will not "
-             f"overwrite it). Pass a fresh one: brevet demo --directory <new_dir>")
+    taken = [name for name in ("agent.yaml", ".brevet") if (directory / name).exists()]
+    if taken:
+        echo(f"demo: '{directory}' already holds {' and '.join(taken)}, from an earlier run or a "
+             f"project of your own, and the demo overwrites neither. Pass a new folder: "
+             f"brevet demo --directory <new_dir>")
         raise SystemExit(1)
+    directory.mkdir(parents=True, exist_ok=True)
 
     manifest = AgentManifest(
         agent="deviation_triage_assistant",
@@ -79,7 +78,7 @@ def run_demo(directory: Path, echo: Callable[[str], None] = print) -> dict:
                         "dream": {"enabled": True}},
     )
 
-    # [1] wrap + work: overrides are a side effect of Tuesday -----------------
+    # [1] wrap + work: the reviewer corrects drafts as she always does -----------
     agent = brevet.wrap(_naive_stub, manifest=manifest, workdir=directory / ".brevet")
     agent.manifest_path = directory / "agent.yaml"
     n_overrides = 0
@@ -145,8 +144,6 @@ def run_demo(directory: Path, echo: Callable[[str], None] = print) -> dict:
     echo(f"Records are in '{directory}': the manifest agent.yaml, capabilities.lock "
          f"and the evidence chain .brevet/ledger.jsonl. Run 'brevet status' there.")
 
-    (directory / "agent.yaml").write_text(yaml.safe_dump(
-        agent.manifest.model_dump(exclude_none=False), sort_keys=False), encoding="utf-8")
     return {"overrides": n_overrides, "candidates": summary["candidates"],
             "eval_cases": summary["eval_cases"], "gate_passed": gate["passed_gate"],
             "locked": lock_n, "recalled": 1, "chain_ok": ok, "envelopes": n}

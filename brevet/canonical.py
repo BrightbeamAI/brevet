@@ -24,6 +24,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
+GENESIS = "sha256:" + "0" * 64   # what the first envelope of a chain follows
+
 
 def canonical_json(obj: Any) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -46,6 +48,27 @@ def chain_hash(envelope: dict[str, Any], prev_hash: str) -> str:
     return "sha256:" + sha256_hex(payload)
 
 
+def write_new_file(path: Path, data: bytes) -> None:
+    """Create a file only its owner can read, whole or not at all. When another
+    process created it first, that one stays."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    try:
+        os.link(tmp, path)
+    except FileExistsError:
+        pass
+    except OSError:   # a filesystem without hard links
+        if not path.exists():
+            os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 class Signer:
     """Ed25519 signer with one keypair per workspace.
 
@@ -63,28 +86,33 @@ class Signer:
 
     def _private_key(self) -> Ed25519PrivateKey:
         if self._key is None:
-            if self.key_path.exists():
-                self._key = serialization.load_pem_private_key(
-                    self.key_path.read_bytes(), password=None
-                )
-            else:
-                key = Ed25519PrivateKey.generate()
-                if not self.key_path.parent.exists():
-                    self.key_path.parent.mkdir(parents=True)
-                    try:
-                        self.key_path.parent.chmod(0o700)
-                    except OSError:  # pragma: no cover
-                        pass
-                pem = key.private_bytes(
-                    serialization.Encoding.PEM,
-                    serialization.PrivateFormat.PKCS8,
-                    serialization.NoEncryption(),
-                )
-                fd = os.open(self.key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                with os.fdopen(fd, "wb") as f:
-                    f.write(pem)
-                self._key = key
+            if not self.key_path.exists():
+                self._create()
+            try:
+                key = serialization.load_pem_private_key(self.key_path.read_bytes(),
+                                                         password=None)
+            except ValueError:
+                raise RuntimeError(f"the signing key at {self.key_path} cannot be read. Restore "
+                                   f"it from a backup, or move it aside and release again with "
+                                   f"a new one") from None
+            if not isinstance(key, Ed25519PrivateKey):
+                raise RuntimeError(f"the signing key at {self.key_path} is not an Ed25519 key")
+            self._key = key
         return self._key
+
+    def _create(self) -> None:
+        """Write a new key in one step, so a process stopped halfway leaves no
+        damaged key behind."""
+        folder = self.key_path.parent
+        if not folder.exists():
+            folder.mkdir(parents=True)
+            try:
+                folder.chmod(0o700)
+            except OSError:  # pragma: no cover
+                pass
+        write_new_file(self.key_path, Ed25519PrivateKey.generate().private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption()))
 
     def sign(self, obj: Any) -> str:
         sig = self._private_key().sign(canonical_json(obj).encode("utf-8"))

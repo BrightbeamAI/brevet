@@ -237,17 +237,22 @@ def test_mcp_reports_harness_drift(tmp_path):
 
 # ------------------------------------------------------------- review fixes
 
-def test_an_edited_or_missing_lock_stops_the_run(tmp_path):
+def test_an_edited_lock_stops_the_run_and_a_missing_one_is_written_again(tmp_path):
     agent = _workspace(tmp_path)
     lock_path = tmp_path / "capabilities.lock"
-    lock = json.loads(lock_path.read_text())
+    released = lock_path.read_text()
+    lock = json.loads(released)
     lock["harness"] = [c for c in lock["harness"] if c["kind"] != "file"]  # hide the prompt
     lock_path.write_text(json.dumps(lock))
     with pytest.raises(PermissionError, match="capabilities.lock"):
         agent.run("edited lock")
     lock_path.unlink()
-    with pytest.raises(PermissionError, match="capabilities.lock"):
-        agent.run("missing lock")
+    agent.run("missing lock")
+    assert json.loads(lock_path.read_text()) == json.loads(released)
+    lock_path.unlink()
+    (agent.workdir / "releases" / "0.2.0.json").unlink()
+    with pytest.raises(PermissionError, match="keeps no archive"):
+        agent.run("missing lock and archive")
 
 
 def test_a_re_signed_or_restored_manifest_is_not_the_latest_release(tmp_path):
@@ -418,11 +423,14 @@ def test_the_users_own_installed_code_is_hashed_not_named(tmp_path):
 
 
 def test_only_secret_values_are_reduced_to_names():
+    def part(agent, component_id):
+        return next(c.digest for c in describe_agent(agent) if c.component_id == component_id)
+
     def digest(cfg):
         class Agent:
             def __init__(self):
                 self.mcp_servers = {"github": cfg}
-        return describe_agent(Agent())[0].digest
+        return part(Agent(), "agent:mcp:github")
     base = {"command": "gh-mcp", "env": {"GITHUB_TOKEN": "a", "GITHUB_READ_ONLY": "1"},
             "headers": {"Authorization": "Bearer a", "X-MCP-Toolsets": "repos"}}
     rotated = {**base, "env": {**base["env"], "GITHUB_TOKEN": "b"},
@@ -435,7 +443,8 @@ def test_only_secret_values_are_reduced_to_names():
     class Settings:
         def __init__(self, stop):
             self.model_settings = {"stop_token": stop, "max_tokens": 100}
-    assert describe_agent(Settings("</s>"))[0].digest != describe_agent(Settings("<eos>"))[0].digest
+    assert part(Settings("</s>"), "agent:settings:model_settings") \
+        != part(Settings("<eos>"), "agent:settings:model_settings")
 
 
 def test_a_release_without_the_running_agent_keeps_its_components(tmp_path):
@@ -446,7 +455,7 @@ def test_a_release_without_the_running_agent_keeps_its_components(tmp_path):
     result = CliRunner().invoke(app, [
         "release", "--manifest-path", str(tmp_path / "agent.yaml"),
         "--workdir", str(tmp_path / ".brevet"), "--to-version", "0.3.0", "--channel", "trial",
-        "--approver", "human:qa@x", "--delta-in", "0.1"])
+        "--approver", "human:qa@x", "--delta-in", "0.1", "--delta-out", "0"])
     assert result.exit_code == 0, result.output
     lock = CapabilitiesLock(**json.loads((tmp_path / "capabilities.lock").read_text()))
     assert {"agent", "env", "files"} == set(lock.harness_sources)

@@ -178,7 +178,7 @@ def test_openai_agents_sdk_runs_through_its_runner(tmp_path, monkeypatch):
 
     class Runner:
         @staticmethod
-        def run_sync(agent, task):
+        async def run(agent, task):
             calls.append((agent, task))
             return SimpleNamespace(final_output="oa-answer",
                                    new_items=[SimpleNamespace(), SimpleNamespace()])

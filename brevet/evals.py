@@ -33,6 +33,7 @@ from brevet.models import (
     Provenance,
     SourcePathway,
 )
+from brevet.replay import Replay
 
 
 def compile_eval_case(override: OverrideRecord) -> CapabilityObject:
@@ -111,9 +112,9 @@ def _different_harness(run: dict, components, sources) -> str | None:
 
 
 def _default_scorer_digest() -> str:
-    from brevet.harness import _source
+    from brevet.harness import source_digest
     from brevet.runner import decision_scorer
-    return object_sha256(_source(decision_scorer))
+    return source_digest(decision_scorer)
 
 
 def _check_run(run: dict, ref: str, tasks: dict, outputs: dict, store,
@@ -167,7 +168,11 @@ def _check_run(run: dict, ref: str, tasks: dict, outputs: dict, store,
             if served is not None and not set(served) <= allowed:
                 raise ValueError(f"eval run {ref} cites {task_id}, which was given capabilities "
                                  f"the run does not say it evaluated")
-            if expected is not None and bool(passed) != bool(
+            if outputs[task_id] is None:
+                if passed:
+                    raise ValueError(f"eval run {ref} records a pass for {task_id}, which ended "
+                                     f"in an error")
+            elif expected is not None and bool(passed) != bool(
                     decision_scorer(outputs[task_id], expected)):
                 raise ValueError(f"eval run {ref} records a result its task's output does "
                                  f"not support")
@@ -179,13 +184,12 @@ def _check_run(run: dict, ref: str, tasks: dict, outputs: dict, store,
 
 
 def bind_evals(ledger, before: str | dict, after: str | dict, *, agent: str, lock,
-               harness, manifest, previous_lock=None, store=None,
-               first_release: bool = False) -> dict:
+               harness, manifest, store, replay=None) -> dict:
     """The eval summary of a release backed by two recorded eval runs: the
-    'before' run must have evaluated the current release and the 'after' run
-    exactly what this release locks (capabilities, harness and manifest),
-    both on the same cases with the same scorer. The deltas come from the
-    runs, never from the caller."""
+    'before' run must have evaluated the current release, as the evidence
+    chain recorded it, and the 'after' run exactly what this release locks
+    (capabilities, harness and manifest), both on the same cases with the
+    same scorer. The deltas are worked out from the runs."""
     refs = [r.get("run_ref") if isinstance(r, dict) else r for r in (before, after)]
     envelopes = list(ledger.read())
     order = {e["envelope_id"]: (i, e["body"]) for i, e in enumerate(envelopes)
@@ -195,7 +199,9 @@ def bind_evals(ledger, before: str | dict, after: str | dict, *, agent: str, loc
             raise ValueError(f"no eval run {ref!r} on the evidence chain")
     (bi, b), (ai, a) = order[refs[0]], order[refs[1]]
     tasks = {e["envelope_id"]: e["body"] for e in envelopes if e.get("kind") == "brevet.task"}
-    outputs = {e["body"].get("task_id"): e["body"].get("output") for e in envelopes
+    # a task that ended in an error has no output to judge: None
+    outputs = {e["body"].get("task_id"): None if e["body"].get("failed") else e["body"]["output"]
+               for e in envelopes
                if e.get("kind") == "brevet.artefact" and "output" in (e.get("body") or {})}
     first: dict[str, str] = {}  # each task belongs to the first run that cites it
     for env in envelopes:
@@ -223,21 +229,39 @@ def bind_evals(ledger, before: str | dict, after: str | dict, *, agent: str, loc
                          f"agent's own code changed, so the running agent is inventoried")
     if a.get("manifest_core") != manifest_core(manifest):
         raise ValueError("the 'after' run evaluated a different agent.yaml; evaluate again")
-    if previous_lock is None and first_release and (
-            b.get("capability_set") != capability_set_digest([]) or not b.get("baseline")):
-        raise ValueError("the 'before' run of a first release must evaluate the agent with no "
-                         "released capabilities: run agent.evaluate(baseline=True)")
-    if previous_lock is not None:
-        if b.get("capability_set") != capability_set_digest(previous_lock.resolved):
-            raise ValueError("the 'before' run did not evaluate the current release: run "
-                             "agent.evaluate(baseline=True) before changing the agent")
-        if previous_lock.harness and (source := _different_harness(
-                b, previous_lock.harness, previous_lock.harness_sources)):
-            raise ValueError(f"the 'before' run did not evaluate the current release (its "
-                             f"{source} differs): run agent.evaluate(baseline=True) before "
-                             f"changing the agent")
+    _check_baseline(b, manifest, store, replay if replay is not None else Replay(envelopes))
     return {"source": "measured", "before": refs[0], "after": refs[1],
             "delta_held_in": round(a["held_in_pass_rate"] - b["held_in_pass_rate"], 6),
             "delta_held_out": round(a["held_out_pass_rate"] - b["held_out_pass_rate"], 6),
             "cases_digest": a.get("cases_digest"), "scorer": a.get("scorer"),
             "repeats": a.get("repeats"), "gate": "conservative"}
+
+
+def _check_baseline(run: dict, manifest, store, replay: Replay) -> None:
+    """The 'before' run must have evaluated the release this one follows. An
+    older baseline would count an improvement that has shipped already."""
+    from brevet.lifecycle import _lineage
+    from brevet.releases import archived_release, released_lock
+    from brevet.workspace import find_manifest
+    _name, current = _lineage(manifest, replay)
+    if current is None:
+        if run.get("capability_set") != capability_set_digest([]) or not run.get("baseline"):
+            raise ValueError("the 'before' run of a first release must evaluate the agent with no "
+                             "released capabilities: run agent.evaluate(baseline=True)")
+        return
+    workdir, version = store.path.parent, current.get("to_version")
+    lock = released_lock(workdir, find_manifest(workdir), current)
+    if lock is None:
+        raise ValueError(f"the capabilities.lock of release {version} is missing, so the "
+                         f"'before' run cannot be checked against it; restore the file")
+    kept = archived_release(workdir, current)
+    differs = "capabilities" if run.get("capability_set") != capability_set_digest(lock.resolved) \
+        else _different_harness(run, lock.harness, lock.harness_sources) if lock.harness \
+        else None
+    if differs is None and kept is not None \
+            and run.get("manifest_core") != manifest_core(kept.manifest):
+        differs = "agent.yaml"
+    if differs is not None:
+        raise ValueError(f"the 'before' run did not evaluate the current release, {version} (its "
+                         f"{differs} differ{'' if differs in ('capabilities', 'files') else 's'}): "
+                         f"run agent.evaluate(baseline=True) before changing the agent")

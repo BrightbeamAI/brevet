@@ -7,7 +7,10 @@ replays each stored task, and a scorer compares its answer with the
 expert's final.
 
 Each case runs ``runtime_safety.evals.repeats`` times (default 1), and its
-pass rate is the share of repeats that passed. Every run is recorded as a
+pass rate is the share of repeats that passed. A case is replayed with the
+context its task was given (role, risk class and so on), so the rules that
+apply to it then apply now, and a repeat the agent fails with an error counts
+as not passed. Every run is recorded as a
 ``brevet.eval_run`` envelope with what it evaluated: the cases, the scorer,
 the repeats, and the capability set, harness and manifest it ran with, so a
 release can be bound to the runs behind its numbers. ``compare(before,
@@ -21,7 +24,9 @@ from typing import Any
 
 from brevet.evals import conservative_gate
 from brevet.evidence import _decision_tokens
-from brevet.models import CapabilityKind
+from brevet.lifecycle import standing
+from brevet.models import CapabilityKind, ValidationState
+from brevet.replay import Replay
 
 Scorer = Callable[[str, str], bool]
 
@@ -42,18 +47,25 @@ class EvalRunner:
         self.repeats = max(1, int(repeats or configured or 1))
 
     def _cases(self) -> list[dict[str, Any]]:
-        tasks = {e["envelope_id"]: e["body"] for e in self.agent.ledger.read("brevet.task")}
+        """Every eval case nobody has set aside. A case waiting at dawn counts:
+        its answer is an expert's own final."""
+        envelopes = list(self.agent.ledger.read())
+        tasks = {e["envelope_id"]: e["body"] for e in envelopes if e.get("kind") == "brevet.task"}
+        replay = Replay(envelopes)
         cases = []
-        for cap in self.agent.store.all().values():
+        for stored in self.agent.store.all().values():
+            cap = standing(stored, replay)
             if cap.kind != CapabilityKind.eval_case:
                 continue
-            if cap.revocation_status.value != "active":
+            if cap.revocation_status.value != "active" or cap.validation_state in (
+                    ValidationState.held, ValidationState.re_elicit):
                 continue
             try:
                 payload = json.loads(cap.content)
             except ValueError:
                 continue
-            task_text = tasks.get(payload.get("task_id"), {}).get("task")
+            original = tasks.get(payload.get("task_id"), {})
+            task_text = original.get("task")
             expected = payload.get("expected_final")
             if not task_text or not expected:
                 continue  # nothing to replay, or no expert final to compare with
@@ -61,6 +73,7 @@ class EvalRunner:
                 "capability_id": cap.capability_id,
                 "task": task_text,
                 "task_family": payload.get("task_family"),
+                "context": original.get("conditions") or None,
                 "expected": expected,
                 "content_hash": cap.content_hash,
             })
@@ -71,20 +84,27 @@ class EvalRunner:
 
     def run(self, meta: dict[str, Any] | None = None) -> dict[str, Any]:
         from brevet.canonical import object_sha256
-        from brevet.harness import _qualname, _source
+        from brevet.harness import _qualname, source_digest
 
         cases = self._cases()
         results = []
         run = getattr(self.agent, "_evaluation_run", None) or self.agent.run
+        errors: list[str] = []
         for case in cases:
             passes, tasks = [], []
             for _ in range(self.repeats):
-                result = run(case["task"], task_family=case["task_family"])
-                passes.append(bool(self.scorer(result.output, case["expected"])))
+                given = {"context": case["context"]} if case["context"] else {}
+                result = run(case["task"], task_family=case["task_family"], **given)
+                error = getattr(result, "error", "")
+                if error:
+                    errors.append(error)
+                passes.append(not error and bool(self.scorer(result.output, case["expected"])))
                 tasks.append(getattr(result, "task_id", None))
             rate_ = sum(passes) / len(passes)
             results.append({**case, "pass_rate": rate_, "passed": rate_ >= 0.5,
                             "passes": passes, "tasks": tasks})
+        if errors and len(errors) == len(cases) * self.repeats:
+            raise RuntimeError(f"no eval case could be run: {errors[0]}")
 
         def rate(split: str) -> float:
             xs = [r for r in results if r["split"] == split]
@@ -102,7 +122,8 @@ class EvalRunner:
             "cases_digest": object_sha256(sorted([c["capability_id"], c["content_hash"]]
                                                  for c in cases)),
             "scorer": _qualname(self.scorer),
-            "scorer_digest": object_sha256(_source(self.scorer)),
+            "scorer_digest": source_digest(self.scorer),
+            **({"errors": errors[:20]} if errors else {}),
             "results": [{"case": r["capability_id"], "split": r["split"],
                          "passes": r["passes"], "tasks": r["tasks"]} for r in results],
         }
@@ -111,7 +132,8 @@ class EvalRunner:
 
     @staticmethod
     def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
-        d_in = after["held_in_pass_rate"] - before["held_in_pass_rate"]
-        d_out = after["held_out_pass_rate"] - before["held_out_pass_rate"]
-        return {"delta_held_in": round(d_in, 6), "delta_held_out": round(d_out, 6),
+        # rounded first: the same passes in another order can differ in the last bit
+        d_in = round(after["held_in_pass_rate"] - before["held_in_pass_rate"], 6)
+        d_out = round(after["held_out_pass_rate"] - before["held_out_pass_rate"], 6)
+        return {"delta_held_in": d_in, "delta_held_out": d_out,
                 "passed_gate": conservative_gate(d_in, d_out)}

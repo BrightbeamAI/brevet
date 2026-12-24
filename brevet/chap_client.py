@@ -161,7 +161,7 @@ class CHAPClient:
             _down[self.url] = time.monotonic() + DOWN_FOR
             raise Unreachable(f"{self.url} did not answer: {getattr(e, 'reason', e)}") from None
         if not _is_answer(raw):
-            raise Unreachable(f"{self.url} answered, but not as a CHAP endpoint. The endpoint "
+            raise Unreachable(f"{self.url} answered, and it is no CHAP endpoint. The endpoint "
                               f"of a CHAP desk server ends in /chap")
         return json.loads(raw)
 

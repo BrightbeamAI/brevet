@@ -54,8 +54,8 @@ from brevet.models import (
 
 MIN_RECURRENCE = 3  # endogenous candidates need recurrence before proposal
 
-#: Tags that mark how an override arrived rather than what it is about;
-#: they never name the mechanism a group of overrides shares.
+#: Tags that say how an override arrived. The mechanism a group of overrides
+#: shares is named by a tag that says what they are about.
 MARKER_TAGS = frozenset({"chap-ingest", "rejected"})
 
 _UNTAGGED = "untagged"
@@ -251,26 +251,32 @@ def dream_cycle(ledger, store, *, model_family: str | None = None,
                                "(runtime_safety.dream.enabled: false)"}
     from brevet.workspace import workspace_lock
 
+    may = consent if consent is not None else allowed(manifest, ledger)
+    recorded = load_overrides(ledger)
+    overrides = [o for o in recorded if may(o.participant)]
+    out["overrides"] = len(overrides)
+    out["without_consent"] = len(recorded) - len(overrides)
+    if recorded and getattr(may, "note", ""):
+        out["note"] = may.note
+    # a recall for withdrawn consent says nothing about what the others wrote
+    without = {b.get("capability_id") for e in ledger.read("brevet.recall")
+               if (b := e.get("body") or {}).get("reason_class") == "consent_withdrawn"}
+    # a model may take its time over the wording, so nothing is held meanwhile
+    drafts = mine(overrides, model_family=model_family, assist=assist, ledger=ledger,
+                  proposed=Proposed(store.all().values(), recorded, leave_out=without))
+    by_id = {o.override_id: o for o in overrides}
     with workspace_lock(store.path.parent):
-        may = consent if consent is not None else allowed(manifest, ledger)
-        recorded = load_overrides(ledger)
-        overrides = [o for o in recorded if may(o.participant)]
-        out["overrides"] = len(overrides)
-        out["without_consent"] = len(recorded) - len(overrides)
-        if recorded and getattr(may, "note", ""):
-            out["note"] = may.note
-        existing = list(store.all().values())
-        # a recall for withdrawn consent says nothing about what the others wrote
-        without = {b.get("capability_id") for e in ledger.read("brevet.recall")
-                   if (b := e.get("body") or {}).get("reason_class") == "consent_withdrawn"}
+        existing = list(store.all().values())   # a person may have decided since
         proposed = Proposed(existing, recorded, leave_out=without)
         known_hashes = {c.content_hash for c in existing if c.content_hash}
-        by_id = {o.override_id: o for o in overrides}
-        for cand in mine(overrides, model_family=model_family, assist=assist,
-                         ledger=ledger, proposed=proposed):
-            if cand.content_hash in known_hashes:
-                continue  # identical content exists already (possibly recalled)
-            for old in proposed.undecided(signature_of(by_id[cand.provenance.source_overrides[0]])):
+        for cand in drafts:
+            members = [by_id[i] for i in cand.provenance.source_overrides]
+            signature = signature_of(members[0])
+            if cand.content_hash in known_hashes \
+                    or not proposed.wants(signature, map(judgement_of, members)):
+                continue  # it exists already, possibly recalled, or was decided meanwhile
+            cand.supersedes = [c.capability_id for c in proposed.promoted(signature)]
+            for old in proposed.undecided(signature):
                 _supersede(store, old, cand)
                 out["superseded"] += 1
             store.add(cand)
@@ -360,10 +366,9 @@ def _draft_intervention(
     the newest first.
 
     Deterministic template by default, written in plain language because a
-    human reads it at the dawn gate. If a ModelAssist is provided (local
-    Ollama by default, never a requirement), it may word the rule better; the
-    call is logged as a brevet.model_assist envelope, its output is always a
-    draft, and the template is the fallback on any failure.
+    human reads it at the dawn gate. A ModelAssist, where one is given, may word
+    the rule better. The call is logged as a brevet.model_assist envelope, its
+    output is a draft, and the template is used when it fails.
     Returns (kind, content, assist_used).
     """
     unique = list(dict.fromkeys(s for r in rationales if (s := _shorten(r))))[:_REASONS]

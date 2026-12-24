@@ -112,9 +112,9 @@ def test_forged_or_mismatched_approvals_are_refused(ws):
     mallory = create_key("human:mallory@example.com", PASS, ws["tmp"] / "other")
     req = request_promotion(ws["wd"], ws["store"], ws["rule"].capability_id, "promote",
                             approver="human:alice@example.com")
-    sign_request(ws["wd"], req["request_id"], mallory)
     with pytest.raises(PermissionError, match="not an active approver"):
-        apply_if_ready(ws["wd"], req["request_id"])
+        sign_request(ws["wd"], req["request_id"], mallory)
+    assert apply_if_ready(ws["wd"], req["request_id"])["status"] == "pending"
 
     case = next(c for c in ws["store"].all().values() if c.kind.value == "eval_case")
     good = request_promotion(ws["wd"], ws["store"], case.capability_id, "promote",

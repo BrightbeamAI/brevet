@@ -18,6 +18,7 @@ declared by the ``brevet/1.0`` profile:
     brevet.eval_run        an eval run over the override-compiled cases
     brevet.model_assist    a logged model-drafting event (drafts only)
     brevet.approver        an approver registered or revoked, or a threshold
+    brevet.request         a signed request closed without being applied
     brevet.drift           the harness differs from its release
     brevet.recall_ack      a running agent confirmed it stopped using a recalled
                            capability
@@ -42,11 +43,10 @@ from pathlib import Path
 from typing import Any
 
 from brevet.anchor import ANCHORED_KINDS
-from brevet.canonical import chain_hash
+from brevet.canonical import GENESIS, chain_hash
 from brevet.models import new_id
 from brevet.workdir import _is_whole, append_line, file_lock
 
-GENESIS = "sha256:" + "0" * 64
 _TAIL_WINDOW = 1 << 20  # bytes read from the end of the file to find the last hash
 
 
@@ -78,6 +78,7 @@ class Ledger:
         self.manifest = manifest      # where anchors may be declared
         self.anchoring = anchoring
         self.on_append: list[Any] = []  # callbacks(before, after): file stats around each append
+        self.newest: dict[str, Any] | None = None  # the last envelope this object appended
         self._prev = self._tail_hash()
 
     def _tail_hash(self) -> str:
@@ -103,7 +104,14 @@ class Ledger:
             return prev
         return GENESIS
 
-    def append(self, kind: str, body: dict[str, Any], *, refs: list[str] | None = None) -> str:
+    def head(self) -> str:
+        """The hash of the newest envelope, which the next one will follow."""
+        return self._tail_hash()
+
+    def append(self, kind: str, body: dict[str, Any], *, refs: list[str] | None = None,
+               anchor: bool = True) -> str:
+        """Add an envelope and return its id. ``anchor=False`` leaves anchoring
+        a governing step to the caller, who still has files to write."""
         with file_lock(self.path):
             before = self.path.stat() if self.path.exists() else None
             prev = self._tail_hash()  # another process may have appended
@@ -120,7 +128,7 @@ class Ledger:
                 {k: v for k, v in envelope.items() if k != "chain_hash"}, prev
             )
             append_line(self.path, json.dumps(envelope, ensure_ascii=False))
-            self._prev = envelope["chain_hash"]
+            self._prev, self.newest = envelope["chain_hash"], envelope
             after = self.path.stat()
             for callback in self.on_append:
                 callback(before, after)
@@ -130,7 +138,7 @@ class Ledger:
             except Exception as e:  # noqa: BLE001 - the local chain already holds the envelope
                 import warnings
                 warnings.warn(f"brevet: could not mirror {kind} to CHAP: {e}", stacklevel=2)
-        if self.anchoring and kind in ANCHORED_KINDS:
+        if anchor and self.anchoring and kind in ANCHORED_KINDS:
             self.anchor()
         return envelope["envelope_id"]
 
@@ -143,7 +151,7 @@ class Ledger:
         try:
             if configured(self.path.parent, self.manifest):
                 return anchor(self, self.path.parent, manifest=self.manifest)
-        except Exception as e:  # noqa: BLE001 - reported, never allowed to undo the append
+        except Exception as e:  # noqa: BLE001 - the append above stands
             warnings.warn(f"brevet: could not anchor the evidence chain: {e}", stacklevel=2)
         return None
 

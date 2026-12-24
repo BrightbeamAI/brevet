@@ -12,8 +12,8 @@ local Ollama server with stdlib urllib, no extra dependency.
 
 from __future__ import annotations
 
+import http.client
 import json
-import urllib.error
 import urllib.request
 from typing import Protocol
 
@@ -62,9 +62,8 @@ class OllamaAssist:
                 data = json.loads(resp.read().decode("utf-8"))
             text = (data.get("response") or "").strip()
             return text or None
-        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError,
-                ConnectionError, json.JSONDecodeError, OSError):
-            return None
+        except (OSError, ValueError, AttributeError, http.client.HTTPException):
+            return None   # no server, a slow one, or an answer that is cut short or not JSON
 
 
 def log_assist(ledger, assist: ModelAssist, *, purpose: str, prompt: str,

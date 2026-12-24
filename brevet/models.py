@@ -7,6 +7,7 @@ fragments interoperate without translation.
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
@@ -157,9 +158,8 @@ class ApplicabilityContext(BaseModel):
 
     def in_effect(self, at: datetime | None = None) -> bool:
         """False outside the validity window. A bound written as a date
-        covers that whole day; a bound that cannot be read means not in
-        effect, so a mistyped window withholds the rule rather than serving
-        it indefinitely."""
+        covers that whole day. A bound that cannot be read means not in effect,
+        so a mistyped window withholds the rule."""
         now = at or datetime.now(timezone.utc)
         for bound, end in ((self.valid_from, False), (self.valid_until, True)):
             if not bound:
@@ -168,6 +168,11 @@ class ApplicabilityContext(BaseModel):
             if when is None or (now < when if not end else now > when):
                 return False
         return True
+
+    def unreadable_bounds(self) -> list[str]:
+        """The validity bounds that cannot be read as a time."""
+        return [b for b in (self.valid_from, self.valid_until)
+                if b and _parse_bound(b, end_of_day=False) is None]
 
     def digest(self) -> str:
         """The digest a release locks for these conditions. Fields added
@@ -179,14 +184,25 @@ class ApplicabilityContext(BaseModel):
                               if k in _CONDITION_FIELDS_0_1 or v not in (None, "", [], {})})
 
 
+_BOUND = re.compile(r"(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2})?)(?:\.\d+)?"
+                    r"(Z|z|[+-]\d{2}:?\d{2})?)?")
+
+
 def _parse_bound(text: str, *, end_of_day: bool) -> datetime | None:
+    """A bound written as a date, which covers that whole day, or as a time,
+    which is UTC unless it names an offset."""
+    written = _BOUND.fullmatch(str(text).strip())
+    if not written:
+        return None
+    day, clock, zone = written.groups()
     try:
-        if len(text) == 10:  # a date: the window covers the whole day
-            day = datetime.fromisoformat(text).replace(tzinfo=timezone.utc)
-            return day.replace(hour=23, minute=59, second=59, microsecond=999999) \
-                if end_of_day else day
-        when = datetime.fromisoformat(text.replace("Z", "+00:00"))
-        return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+        if clock is None:
+            when = datetime.fromisoformat(day).replace(tzinfo=timezone.utc)
+            return when.replace(hour=23, minute=59, second=59, microsecond=999999) \
+                if end_of_day else when
+        offset = "+00:00" if not zone or zone in "Zz" else zone if ":" in zone \
+            else f"{zone[:3]}:{zone[3:]}"
+        return datetime.fromisoformat(f"{day}T{clock}{offset}")
     except ValueError:
         return None
 
@@ -326,13 +342,14 @@ class LockedCapability(BaseModel):
 
 class HarnessComponent(BaseModel):
     """One piece of the harness a release runs with: a file, a component of
-    the live agent, or a library version. Only a digest and a short label
-    are kept, never the content itself."""
+    the live agent, or a library version. What is kept is a digest and a short
+    label."""
 
     component_id: str          # e.g. file:prompts/system.md, agent:tool:search, env:langgraph
     kind: str                  # file | agent | env
     digest: str
     detail: str = ""
+    scheme: int = 1            # how it was described: 1 as by 0.4.0, 2 since 0.5.0
 
 
 class CapabilitiesLock(BaseModel):
@@ -367,6 +384,7 @@ class ReleaseRecord(BaseModel):
     approval: dict[str, Any] | None = None
     restores: str | None = None   # set when the release rolls back to an earlier one
     set_aside: list[str] | None = None  # harness files a rollback moved aside
+    renamed_from: str | None = None   # the name the agent had until this release
 
 
 class RecallNotice(BaseModel):

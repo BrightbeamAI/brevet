@@ -24,13 +24,14 @@ configuration (``~/.config/brevet/anchors``, one reference per line, or the
 folder ``BREVET_CONFIG_DIR`` names). The last two live outside the
 workspace, so an agent that can rewrite the workspace cannot remove them.
 
-Each anchor record names the workspace it belongs to, by an identity kept
-in the user's configuration (``~/.config/brevet/workspaces.json``, keyed by
-the workspace's path) rather than anything inside the workspace, and the
-chain (the hash of its first envelope); it is signed with the workspace key.
-A target holding anchors for the workspace from a different chain means the
-chain was replaced, whatever the agent is now called. An unreachable target
-is reported, never fatal; a head the chain no longer holds is.
+Each anchor record names the workspace it belongs to and the chain (by the
+hash of its first envelope), and is signed with the workspace key. The
+workspace's identity is kept outside it, in the user's configuration
+(``~/.config/brevet/workspaces.json``, keyed by the workspace's path). A
+target that holds anchors of another chain for the workspace means the chain
+was replaced, whatever the agent is now called. A target that cannot be
+reached is reported and stops nothing. A head that the chain no longer holds
+stops every run and every decision.
 """
 
 from __future__ import annotations
@@ -40,16 +41,16 @@ import os
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from brevet.canonical import Signer
 from brevet.chap_client import PARTICIPANT, CHAPClient, Refused, Unreachable
 from brevet.models import _now, new_id
+from brevet.workdir import read_lines, write_atomic
 
 #: Envelope kinds after which the head is anchored automatically.
 ANCHORED_KINDS = frozenset({
     "brevet.promotion", "brevet.release", "brevet.recall", "brevet.approver",
-    "brevet.recall_ack", "brevet.consent", "brevet.candidate", "brevet.eval_run"})
+    "brevet.recall_ack", "brevet.consent", "brevet.candidate", "brevet.eval_run",
+    "brevet.request"})
 
 
 def config_dir() -> Path:
@@ -65,7 +66,7 @@ def workspace_id(workdir: str | Path, *, create: bool) -> str | None:
         data = json.loads(registry.read_text(encoding="utf-8")) if registry.exists() else {}
     except (OSError, ValueError):
         data = {}
-    # the path as named, not through symlinks: pointing the workspace at
+    # the path as named, with links left as they are: pointing the workspace at
     # another folder must not give it a fresh identity
     key = str(Path(os.path.abspath(os.path.expanduser(str(workdir)))))
     if isinstance(data.get(key), dict) and data[key].get("id"):
@@ -81,14 +82,12 @@ def workspace_id(workdir: str | Path, *, create: bool) -> str | None:
 
 
 def _manifest_beside(workdir: Path) -> Any:
-    from brevet.models import AgentManifest
-    for path in (workdir.parent / "agent.yaml", workdir / "agent.yaml"):
-        if path.exists():
-            try:
-                return AgentManifest(**(yaml.safe_load(path.read_text(encoding="utf-8")) or {}))
-            except (OSError, ValueError, yaml.YAMLError):
-                return None
-    return None
+    from brevet.workspace import UnreadableManifest, find_manifest, read_manifest
+    path = find_manifest(workdir)
+    try:
+        return read_manifest(path) if path.exists() else None
+    except (OSError, UnreadableManifest):
+        return None
 
 
 def configured(workdir: str | Path, manifest: Any = None) -> list[str]:
@@ -128,8 +127,12 @@ class FileTarget:
         if not self.path.parent.is_dir():
             return False  # never create the folder: an unmounted volume must not become local
         try:
-            with self.path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(record, sort_keys=True) + "\n")
+            with self.path.open("a+b") as f:
+                line = json.dumps(record, sort_keys=True).encode("utf-8") + b"\n"
+                if f.seek(0, os.SEEK_END):   # a line cut off earlier keeps to itself
+                    f.seek(-1, os.SEEK_END)
+                    line = line if f.read(1) == b"\n" else b"\n" + line
+                f.write(line)
             return True
         except OSError:
             return False
@@ -141,7 +144,7 @@ class FileTarget:
             return []
         out = []
         try:
-            for line in self.path.read_text(encoding="utf-8").splitlines():
+            for line in read_lines(self.path):
                 try:
                     rec = json.loads(line)
                 except ValueError:
@@ -255,15 +258,14 @@ def anchor(ledger, workdir: str | Path, *, manifest: Any = None, agent: str | No
         return {"anchored": False, "targets": [], "note": "the evidence chain is empty"}
     waiting: list[dict[str, Any]] = []
     box = _outbox(wd)
-    if box.exists():
-        for line in box.read_text(encoding="utf-8", errors="replace").splitlines():
-            try:
-                item = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(item, dict) and isinstance(item.get("record"), dict) \
-                    and isinstance(item.get("ref"), str):
-                waiting.append(item)
+    for line in read_lines(box):
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict) and isinstance(item.get("record"), dict) \
+                and isinstance(item.get("ref"), str):
+            waiting.append(item)
     hashes = chain_hashes(ledger)
 
     def still_true(rec: dict[str, Any]) -> bool:
@@ -293,8 +295,7 @@ def anchor(ledger, workdir: str | Path, *, manifest: Any = None, agent: str | No
             still.append({"ref": ref, "record": record})
         results.append({"ref": ref, "written": ok})
     if still or box.exists():
-        box.write_text("".join(json.dumps(w, sort_keys=True) + "\n" for w in still),
-                       encoding="utf-8")
+        write_atomic(box, "".join(json.dumps(w, sort_keys=True) + "\n" for w in still))
     return {"anchored": any(r["written"] for r in results), "count": record["count"],
             "chain_hash": record["chain_hash"], "targets": results}
 
@@ -309,8 +310,8 @@ def check(ledger, workdir: str | Path, *, manifest: Any = None, agent: str | Non
     chain_id = hashes[0] if hashes else None
     report: dict[str, Any] = {"configured": bool(refs), "targets": [], "problems": []}
     wid = workspace_id(wd, create=False)
-    if wid is None:
-        report["note"] = "not anchored yet"
+    if not refs or wid is None:
+        report["note"] = "not anchored yet" if refs else "no anchor is configured"
     governing = [i + 1 for i, e in enumerate(envelopes) if e.get("kind") in ANCHORED_KINDS]
     latest_anchored = 0
     for ref in refs:

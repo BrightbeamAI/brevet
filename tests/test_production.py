@@ -601,7 +601,7 @@ def test_claude_code_hook(tmp_path, monkeypatch):
     assert ask("Edit")["permissionDecision"] == "deny"  # nothing released: shadow
     released = CliRunner().invoke(app, ["release", *args, "--to-version", "0.2.0",
                                         "--channel", "production", "--approver",
-                                        "human:qa@x", "--delta-in", "0.1"])
+                                        "human:qa@x", "--delta-in", "0.1", "--delta-out", "0"])
     assert released.exit_code == 0, released.output
     assert ask("Read") is None and ask("Edit") is None
     assert ask("WebFetch")["permissionDecision"] == "deny"
@@ -732,9 +732,8 @@ def test_approver_identities_are_checked_against_an_identity_source(tmp_path, mo
 def test_an_unreadable_manifest_stops_the_identity_check(tmp_path):
     key = create_key("human:alice@example.com", PASS, tmp_path / "keys")
     (tmp_path / "agent.yaml").write_text("agent: [unfinished")
-    wd = tmp_path / ".brevet"
-    with pytest.raises(PermissionError, match="identity policy"):
-        apply_if_ready(wd, request_register_add(wd, key)["request_id"])
+    with pytest.raises(ValueError, match="agent.yaml is not valid YAML at line 1"):
+        request_register_add(tmp_path / ".brevet", key)
 
 
 # ------------------------------------------------------------- frameworks
@@ -910,11 +909,18 @@ def test_a_wrapped_agent_receives_a_restricted_rule_only_where_it_holds(tmp_path
         return "severity: major"
 
     agent = _workspace(tmp_path)
-    rule = _learn(agent)
-    store = CapabilityStore(agent.workdir / "capabilities.jsonl")
-    cap = store.all()[rule]
+    for i in range(4):
+        r = agent.run(f"pump {i} vibration", task_family="triage",
+                      context={"role": "reliability_engineer"})
+        agent.record_final(r.task_id, "severity: major", participant="human:qa@x",
+                           rationale="seal wear", tags=["vibration"])
+    agent.dream()
+    cap = next(c for c in agent.dawn() if c.kind.value == "prompt_rule")
     cap.conditions.role = "reliability_engineer"
-    store.add(cap)  # the release locks the rule with this restriction
+    agent.store.add(cap)  # restricted before the decision, so the person sees it
+    rule = cap.capability_id
+    for c in agent.dawn():
+        agent.dawn(decide=(c.capability_id, "promote"), approver="human:qa@x")
     _measured_release(agent, swap=reads_rules)
     agent.run("pump 9 vibration", task_family="triage")
     assert rule not in seen[-1]  # no role given
@@ -965,7 +971,7 @@ def _released_hook_workspace(tmp_path):
     args = ["--workdir", str(tmp_path / ".brevet"), "--manifest-path", str(manifest)]
     released = CliRunner().invoke(app, ["release", *args, "--to-version", "0.2.0",
                                         "--channel", "production", "--approver",
-                                        "human:qa@x", "--delta-in", "0.1"])
+                                        "human:qa@x", "--delta-in", "0.1", "--delta-out", "0"])
     assert released.exit_code == 0, released.output
 
     def ask(tool):
@@ -1096,7 +1102,7 @@ def test_files_set_aside_never_overwrite_earlier_ones(tmp_path, monkeypatch):
     agent = _two_releases(tmp_path, add_file=True)
     with pytest.raises(ValueError, match="files added since release 0.2.0"):
         agent.rollback("0.2.0", approver="human:qa@x")
-    monkeypatch.setattr("brevet.models._now", lambda: "2026-10-07T09:00:00+00:00")
+    monkeypatch.setattr("brevet.releases._now", lambda: "2026-10-07T09:00:00+00:00")
     earlier = agent.workdir / "set-aside" / "2026-10-07T09-00-00+00-00" / "project" / "prompts"
     earlier.mkdir(parents=True)
     (earlier / "extra.md").write_text("set aside before\n")
@@ -1255,7 +1261,8 @@ def test_the_broker_reaches_claude_agent_sdk_and_autogen_tools(tmp_path, monkeyp
         matcher: object = None
         hooks: list = dataclasses.field(default_factory=list)
 
-    monkeypatch.setitem(sys.modules, "claude_agent_sdk", SimpleNamespace(HookMatcher=HookMatcher))
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", SimpleNamespace(
+        HookMatcher=HookMatcher, types=SimpleNamespace(HookEvent="PreToolUse")))
     manifest = AgentManifest(agent="a", bindings={"tools": {"read": ["Read", "lookup"],
                                                             "act": ["Bash"]}},
                              release={"channel": "shadow"})

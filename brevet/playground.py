@@ -33,6 +33,7 @@ from brevet.demo import (
 )
 from brevet.models import AgentManifest
 from brevet.runner import EvalRunner
+from brevet.workdir import read_lines
 
 STEPS = ["work", "override", "dream", "block", "dawn",
          "evals", "release", "recall", "verify"]
@@ -77,13 +78,11 @@ class PlaygroundSession:
         self._cand_id: str | None = None
         self._gate: dict = {}
         self._seen_envelopes = 0
+        self._one_at_a_time = threading.Lock()
 
     # ------------------------------------------------------------- state
     def _ledger_lines(self) -> list[dict]:
-        path = self.root / ".brevet" / "ledger.jsonl"
-        if not path.exists():
-            return []
-        return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
+        return [json.loads(x) for x in read_lines(self.root / ".brevet" / "ledger.jsonl")]
 
     def _new_envelopes(self) -> list[dict]:
         lines = self._ledger_lines()
@@ -101,15 +100,20 @@ class PlaygroundSession:
     def run_step(self, name: str) -> dict:
         if name not in STEPS:
             return {"ok": False, "error": f"unknown step '{name}'"}
-        expected = STEPS[len(self.done)] if len(self.done) < len(STEPS) else None
-        if name != expected:
-            return {"ok": False, "error":
-                    f"the loop runs in order; next step is '{expected}'"}
-        out = getattr(self, f"_step_{name}")()
-        self.done.append(name)
-        out.update(ok=True, step=name, new_envelopes=self._new_envelopes(),
-                   state=self.state())
-        return out
+        with self._one_at_a_time:   # a second click waits, and is then out of order
+            expected = STEPS[len(self.done)] if len(self.done) < len(STEPS) else None
+            if name != expected:
+                return {"ok": False, "error":
+                        f"the loop runs in order; next step is '{expected}'"}
+            try:
+                out = getattr(self, f"_step_{name}")()
+            except Exception as e:  # noqa: BLE001 - shown on the page, which can start afresh
+                return {"ok": False, "error": f"the step failed ({type(e).__name__}: {e}); "
+                                              f"reset for a fresh workspace"}
+            self.done.append(name)
+            out.update(ok=True, step=name, new_envelopes=self._new_envelopes(),
+                       state=self.state())
+            return out
 
     def _step_work(self) -> dict:
         rows = []
@@ -419,9 +423,10 @@ function render(){
     `<span>chain <b class="${st.chain_ok?'ok':'bad'}">${st.chain_ok?'intact':'BROKEN'}</b></span>`;
 }
 async function runStep(name){
+  document.querySelectorAll('.step button').forEach(b=>{ b.disabled = true; });
   const r = await (await fetch('/api/step',{method:'POST',
     headers:{'Content-Type':'application/json'}, body:JSON.stringify({name})})).json();
-  if(!r.ok){ document.getElementById('summary').textContent = r.error; return; }
+  if(!r.ok){ document.getElementById('summary').textContent = r.error; render(); return; }
   state = r.state;
   document.getElementById('summary').textContent = r.summary;
   document.getElementById('artifact').textContent = JSON.stringify(r.artifact, null, 2);

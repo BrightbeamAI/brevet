@@ -26,20 +26,29 @@ Python function), creates a starter agent.yaml when none exists, and keeps
 everything under `.brevet/`. Every stage is a method on the returned
 object; the CLI and the MCP server call the same functions.
 
+An evaluation runs the wrapped object itself. An agent that keeps its history
+between tasks keeps what it was given there as well, so wrap an instance of
+its own to evaluate.
+
 With each task the agent receives the governed rules of its release
 (``runtime_safety.serve_rules``): ``context`` passes them in the context
 dict, ``prompt`` puts them before the task text, and ``none`` leaves serving
 to you. Without a setting, a function that takes a context argument gets
-them in the context and every other agent before the task text. Declared
-tools go through the tool broker.
+them in the context and every other agent before the task text. When a rule is
+recalled, the agent is told to stop applying it, since it may still hold it
+from an earlier task. Declared tools go through the tool broker.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import threading
 import time
-from collections.abc import Callable
+import warnings
+from collections import OrderedDict
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -51,28 +60,24 @@ from brevet import broker as broker_mod
 from brevet import consent as consent_mod
 from brevet import releases
 from brevet.adapters import BaseAdapter, detect, get_adapter
-from brevet.approvals import verify_envelopes
 from brevet.assist import ModelAssist, NoModelAssist
 from brevet.canonical import Signer, object_sha256
-from brevet.chap_bridge import dispatcher_from_ref
+from brevet.chap_bridge import mirror_for
 from brevet.delta import dream_cycle
 from brevet.evals import capability_set_digest, harness_digests, manifest_core
-from brevet.evidence import harvest_override
-from brevet.harness import blocking, compare, drift_digest, inventory, load_lock, lock_digest
+from brevet.evidence import captures, harvest_override
+from brevet.harness import blocking, compare, drift_digest, inventory
 from brevet.ledger import Ledger
 from brevet.lifecycle import (
+    Capabilities,
     CapabilityStore,
     build_lock,
     dawn_decide,
     verify_manifest_signature,
 )
-from brevet.lifecycle import (
-    recall as _recall,
-)
-from brevet.lifecycle import (
-    release as _release,
-)
+from brevet.lifecycle import recall as _recall
 from brevet.models import (
+    RUNTIME_FIELDS,
     AgentManifest,
     ApplicabilityContext,
     AuthorityLayer,
@@ -80,17 +85,26 @@ from brevet.models import (
     CapabilityObject,
     OverrideRecord,
     RecallNotice,
-    ReleaseChannel,
     ReleaseRecord,
 )
-from brevet.recalls import acknowledge, is_acknowledged, reaches_content
-from brevet.serving import chain_facts_from, resolve, rules_text
+from brevet.recalls import acknowledge, flagged, is_acknowledged
+from brevet.replay import Replay
+from brevet.serving import current_release, resolve, rules_text
 from brevet.workdir import ensure_workdir
+from brevet.workspace import (
+    UnreadableManifest,
+    absolute,
+    find_manifest,
+    ledger_path,
+    read_manifest,
+    workspace_lock,
+)
 
 SERVE_MODES = ("context", "prompt", "none")
-_GOVERNING = ("brevet.release", "brevet.promotion", "brevet.recall", "brevet.approver",
-              "brevet.recall_ack")
 _ANCHOR_RECHECK = 60.0  # seconds between anchor checks while nothing changes
+_DRAFTS_KEPT = 256      # drafts at hand for record_final; older ones are on the chain
+_NOTHING: dict[str, list] = {"rules": [], "recalled": [], "decided_against": [], "withheld": [],
+                             "expired": [], "not_applicable": [], "changed": []}
 
 
 @dataclass
@@ -100,6 +114,7 @@ class RunResult:
     trace: list[dict[str, Any]] = field(default_factory=list)
     artefact_ref: str = ""
     rules: list[str] = field(default_factory=list)  # capability ids served with the task
+    error: str = ""     # what ended an evaluation of this task, where something did
 
 
 def _default_manifest(name: str) -> AgentManifest:
@@ -129,6 +144,14 @@ def _slug(target: Any) -> str:
     return re.sub(r"[^a-z0-9_]", "_", s).strip("_") or "wrapped_agent"
 
 
+@dataclass
+class _Ready:
+    """What an agent may run with now."""
+
+    lock: CapabilitiesLock | None      # of the latest release, where it checks out
+    pending: list[tuple[dict[str, Any], bool]]   # recalls to confirm; does the lock ship it?
+
+
 class BrevetAgent:
     """A wrapped agent: your framework underneath, governance around it."""
 
@@ -138,32 +161,30 @@ class BrevetAgent:
                  grantor: Callable[[str, dict[str, Any]], str | None] | None = None):
         self.adapter = adapter
         self._manifest = manifest
-        self.workdir = ensure_workdir(workdir)
-        self.manifest_path = manifest_path
+        self.workdir = ensure_workdir(absolute(workdir))
+        self.manifest_path = absolute(manifest_path) if manifest_path else None
         self.assist = assist or NoModelAssist()
-
-        ledger_ref = (manifest.runtime_safety.get("evidence", {})
-                      .get("ledger", "file:./ledger.jsonl"))
-        path = self.workdir / (ledger_ref[5:] if ledger_ref.startswith("file:")
-                               else "ledger.jsonl")
-        self.ledger = Ledger(path, dispatcher=dispatcher_from_ref(ledger_ref, self.workdir),
-                             manifest=manifest)
+        self.ledger = Ledger(ledger_path(self.workdir, manifest), manifest=manifest,
+                             dispatcher=mirror_for(self.workdir, manifest))
         self.store = CapabilityStore(self.workdir / "capabilities.jsonl")
         self.signer = Signer(self.workdir / "keys" / "brevet_ed25519.pem")
         self.broker = broker_mod.ToolBroker(lambda: self.manifest, self.ledger,
                                             agent=lambda: self.manifest.agent,
-                                            grantor=grantor)
-        self._drafts: dict[str, str] = {}
-        self._families: dict[str, str] = {}
+                                            grantor=grantor, released=self._released)
+        self._drafts: OrderedDict[str, tuple[str, str]] = OrderedDict()  # task -> draft, family
         self._drift_recorded: set[str] = set()
+        self._lock = threading.RLock()    # over everything below, which a check reads and writes
         self._scan_offset = 0
-        self._governing: list[dict[str, Any]] = []
+        self._seen = Replay()
         self._anchor_state: tuple[Any, float] | None = None
-        self._caps: tuple[tuple[int, int], dict[str, CapabilityObject]] | None = None
+        self._caps: tuple[tuple[int, int], Capabilities] | None = None
         self._eval_lock: CapabilitiesLock | None = None
-        self._chain_state: tuple[int, int, int] | None = None
+        self._chain_state: tuple[int, int, int, int] | None = None
         self._chain_checked = 0.0
+        self._warned = ""
         self.ledger.on_append.append(self._own_append)
+        with suppress(Exception):   # an adapter that cannot say so does when it is asked again
+            self.adapter.inventory()   # what the agent was built with, before it works
         self._guard_tools()
 
     @property
@@ -174,6 +195,17 @@ class BrevetAgent:
     def manifest(self, value: AgentManifest) -> None:
         self._manifest = value
         self.ledger.manifest = value
+
+    @contextmanager
+    def _with(self, manifest: AgentManifest) -> Iterator[None]:
+        """Work under another manifest, and return to this one when it fails."""
+        running = self.manifest
+        self.manifest = manifest
+        try:
+            yield
+        except BaseException:
+            self.manifest = running
+            raise
 
     # ------------------------------------------------------------ tools
 
@@ -190,51 +222,56 @@ class BrevetAgent:
             return lambda f: self.broker.guard(f, name)
         return self.broker.guard(fn, name)
 
-    # ------------------------------------------------------------ work
+    def _released(self) -> bool:
+        """Whether this manifest is the latest release on the chain. The
+        channel of any other manifest is a claim, and grants no tool call."""
+        with self._lock:
+            newest, problem = self._chain().newest_release(self.manifest.agent)
+            return newest is not None and not problem \
+                and self._is_release(self.manifest, newest["body"])
 
-    def _governing_envelopes(self) -> list[dict[str, Any]]:
-        """Releases, dawn decisions, recalls, acknowledgements and register
-        changes on the chain, read incrementally so each run reads only what
-        was appended."""
-        path = self.ledger.path
-        size = path.stat().st_size if path.exists() else 0
-        if size < self._scan_offset:  # the chain was replaced or cut short
-            self._scan_offset, self._governing = 0, []
-            self._anchor_state = None
-        if size > self._scan_offset:
-            with path.open("rb") as f:
-                f.seek(self._scan_offset)
-                chunk = f.read()
-            end = chunk.rfind(b"\n") + 1
-            for raw in chunk[:end].split(b"\n"):
-                try:
-                    env = json.loads(raw) if raw.strip() else None
-                except ValueError:
-                    env = None
-                if isinstance(env, dict) and env.get("kind") in _GOVERNING:
-                    self._governing.append(env)
-            self._scan_offset += end
-        return self._governing
+    # ------------------------------------------------------------ the chain
 
-    def _latest_release(self) -> dict[str, Any] | None:
-        releases_ = [e for e in self._governing_envelopes() if e["kind"] == "brevet.release"
-                     and e["body"].get("agent") == self.manifest.agent]
-        return releases_[-1] if releases_ else None
+    def _chain(self) -> Replay:
+        """The evidence chain, read as far as it goes. Each call reads only
+        what was appended since the last one."""
+        with self._lock:
+            path = self.ledger.path
+            size = path.stat().st_size if path.exists() else 0
+            if size < self._scan_offset:  # the chain was replaced or cut short
+                self._read_again()
+            if size > self._scan_offset:
+                with path.open("rb") as f:
+                    f.seek(self._scan_offset)
+                    chunk = f.read()
+                end = chunk.rfind(b"\n") + 1
+                for raw in chunk[:end].split(b"\n"):
+                    try:
+                        env = json.loads(raw) if raw.strip() else None
+                    except ValueError:
+                        env = None
+                    if isinstance(env, dict):
+                        self._seen.see(env)
+                self._scan_offset += end
+            return self._seen
+
+    def _read_again(self) -> None:
+        self._scan_offset, self._seen = 0, Replay()
+        self._anchor_state = None
 
     @staticmethod
     def _is_release(manifest: AgentManifest, body: dict[str, Any]) -> bool:
         """Whether ``manifest`` is the one the release ``body`` recorded."""
-        return body.get("to_version") == manifest.version and (
-            not body.get("manifest_hash")
-            or body["manifest_hash"] == object_sha256(manifest.unsigned_payload()))
+        return body.get("agent") == manifest.agent and body.get("to_version") == manifest.version \
+            and (not body.get("manifest_hash")
+                 or body["manifest_hash"] == object_sha256(manifest.unsigned_payload()))
 
-    def _read_manifest_file(self) -> AgentManifest | None:
+    def _manifest_on_disk(self) -> AgentManifest | None:
         if not self.manifest_path or not self.manifest_path.exists():
             return None
         try:
-            return AgentManifest(**(yaml.safe_load(
-                self.manifest_path.read_text(encoding="utf-8")) or {}))
-        except (OSError, ValueError, yaml.YAMLError):  # includes a half-written file
+            return read_manifest(self.manifest_path)
+        except (OSError, UnreadableManifest):  # includes a file being written by an editor
             return None
 
     def _sync_manifest(self) -> None:
@@ -242,17 +279,17 @@ class BrevetAgent:
         this agent's copy is not: another process (the CLI, the MCP server or
         ``brevet approve``) released since this agent was wrapped. Nothing
         else is adopted, so an unreleased edit never slips in this way."""
-        latest = self._latest_release()
-        if latest is None or self._is_release(self.manifest, latest["body"]):
+        newest, _problem = self._chain().newest_release(self.manifest.agent)
+        if newest is None or self._is_release(self.manifest, newest["body"]):
             return
-        fresh = self._read_manifest_file()
-        if (fresh is not None and fresh.agent == self.manifest.agent
-                and self._is_release(fresh, latest["body"])):
+        releases.finish_publishing(self.workdir, self.ledger)   # its files may be on the way
+        fresh = self._manifest_on_disk()
+        if fresh is not None and self._is_release(fresh, newest["body"]):
             self.manifest = fresh
 
     @staticmethod
     def _stamp(st) -> tuple[int, int, int, int]:
-        # ctime too: an edit can restore the size and mtime, never the ctime
+        # ctime too: an edit can restore the size and mtime, and the ctime moves on
         return (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
 
     def _own_append(self, before, after) -> None:
@@ -261,28 +298,26 @@ class BrevetAgent:
         if before is not None and self._chain_state == self._stamp(before):
             self._chain_state = self._stamp(after)
 
-    def _check_chain(self) -> bool:
+    def _check_chain(self) -> None:
         """Replay the chain whenever it changed other than by this agent's own
-        appends, and at least every five minutes. True when it replayed."""
+        appends, and at least every five minutes."""
         path = self.ledger.path
         if not path.exists():
-            return False
+            return
         stamp = self._stamp(path.stat())
         if stamp == self._chain_state and time.monotonic() - self._chain_checked < 300:
-            return False
+            return
         ok, n = self.ledger.verify()
         if not ok:
-            raise PermissionError(
-                f"refusing to run {self.manifest.agent} {self.manifest.version}: the evidence "
-                f"chain is broken at envelope {n + 1}; run brevet verify.")
+            raise PermissionError(f"the evidence chain is broken at envelope {n + 1}; "
+                                  f"run brevet verify")
+        self._read_again()   # what was read before may not be what is there now
         self._chain_state, self._chain_checked = stamp, time.monotonic()
-        self._anchor_state = None  # a changed chain is checked against its anchors again
-        return True
 
     def _check_anchors(self) -> None:
-        """Refuse to run on a chain that no longer holds a head anchored
-        outside the workspace. Checked again whenever an anchor log changes,
-        and at least every minute."""
+        """Refuse a chain that no longer holds a head anchored outside the
+        workspace. Checked again whenever an anchor log changes, and at least
+        every minute."""
         refs = anchors.configured(self.workdir, self.manifest)
         if not refs:
             return
@@ -290,72 +325,94 @@ class BrevetAgent:
         for ref in refs:
             path = Path(ref[5:]).expanduser() if ref.startswith("file:") else None
             stamps.append((ref, path.stat().st_mtime_ns if path and path.exists() else None))
-        key = tuple(stamps)
-        now = time.monotonic()
+        key, now = tuple(stamps), time.monotonic()
         if self._anchor_state and self._anchor_state[0] == key \
                 and now - self._anchor_state[1] < _ANCHOR_RECHECK:
             return
         report = anchors.check(self.ledger, self.workdir, manifest=self.manifest, refs=refs)
         if not report["ok"]:
-            raise PermissionError(
-                f"refusing to run {self.manifest.agent} {self.manifest.version}: the evidence "
-                f"chain does not match its anchors ({'; '.join(report['problems'])}).")
+            raise PermissionError(f"the evidence chain does not match its anchors "
+                                  f"({'; '.join(report['problems'])})")
         self._anchor_state = (key, now)
 
-    def _check_signed(self) -> None:
-        """Outside the shadow channel the agent runs only the latest release
-        on its evidence chain: the manifest must be that release (version and
+    # ------------------------------------------------------------ may it run
+
+    def _shadow(self) -> bool:
+        return (self.manifest.release or {}).get("channel", "shadow") == "shadow"
+
+    def _ready(self) -> _Ready:
+        """Check that the agent may run, and return what it runs with.
+
+        Outside the shadow channel the agent runs only the latest release on
+        its evidence chain: the manifest must be that release (version and
         content), its signature must verify against the key the chain
-        recorded, the chain must match its anchors, and where approvers are
-        registered the release must carry their valid signatures. An edit, a
-        re-signed or renamed manifest, a restored older release or a chain
-        rewritten behind its anchors stops the run instead of running
-        unrecorded."""
-        self._sync_manifest()
-        channel = self.manifest.release.get("channel", "shadow")
-        if channel == "shadow":
-            return
-        name = f"{self.manifest.agent} {self.manifest.version}"
-        self._check_chain()
-        self._check_anchors()
-        governing = self._governing_envelopes()
-        latest = self._latest_release()
-        body = (latest or {}).get("body", {})
-        recorded_key = body.get("signer_public_key")
-        if recorded_key and self.signer.has_key and recorded_key != self.signer.public_key_hex():
-            raise PermissionError(
-                f"refusing to run {name}: its latest release names a signing key this "
-                f"workspace does not hold.")
-        key = recorded_key or (self.signer.public_key_hex() if self.signer.has_key else None)
-        if not verify_manifest_signature(self.manifest, key):
-            raise PermissionError(
-                f"refusing to run {name}: it is on the {channel} channel but its manifest "
-                f"signature does not verify. Release a new version, or return to the "
-                f"shadow channel.")
-        report = verify_envelopes(governing)
-        if latest is None:
-            if report["signing_required"] or any(
-                    e["kind"] == "brevet.release" for e in governing):
+        recorded, the chain must replay and match its anchors, the lock must be
+        the one recorded, and where approvers are registered the release must
+        carry their valid signatures. An edit, a re-signed or renamed manifest,
+        a restored older release or a chain rewritten behind its anchors stops
+        the run. On the shadow channel the agent runs all the same, and gets
+        governed rules only from a release that passes these checks."""
+        with self._lock:
+            self._sync_manifest()
+            lock, problem = self._checked_release()
+            if problem and not self._shadow():
+                raise PermissionError(f"refusing to run {self.manifest.agent} "
+                                      f"{self.manifest.version}: {problem}.")
+            if problem and problem != self._warned and lock is None:
+                self._warned = problem
+                warnings.warn(f"brevet: {self.manifest.agent} runs on the shadow channel without "
+                              f"governed rules: {problem}", stacklevel=4)
+            lock = None if problem else lock
+            self._check_harness()
+            pending = self._recalls_to_acknowledge(lock) if not problem else []
+            shipped = [r.get("capability_id", "?") for r, in_lock in pending if in_lock]
+            if shipped and not self._rules_reach_agent() and not self._shadow():
                 raise PermissionError(
-                    f"refusing to run {name}: the evidence chain has no release of "
-                    f"{self.manifest.agent}.")
-            return
-        if not self._is_release(self.manifest, body):
-            raise PermissionError(
-                f"refusing to run {name}: the evidence chain's latest release is "
-                f"{body.get('to_version')}, and this manifest is not it. To change or roll "
-                f"back the agent, release a new version.")
-        if latest.get("envelope_id") in {i["envelope_id"] for i in report["invalid"]}:
-            raise PermissionError(
-                f"refusing to run {name}: its release carries invalid approval signatures; "
-                f"run brevet verify.")
-        if report["signing_required"] and not body.get("approval"):
-            raise PermissionError(
-                f"refusing to run {name}: this workspace requires signed approvals, and "
-                f"its latest release does not carry approver signatures.")
-        if not releases.archived(self.workdir, body.get("to_version")):
-            releases.ensure_archive(self.workdir, self.manifest, self._released_lock(),
-                                    self.manifest_path, body)
+                    f"refusing to run {self.manifest.agent} {self.manifest.version}: it ships "
+                    f"recalled capabilities ({', '.join(shipped[:5])}) and does not take its "
+                    f"rules from Brevet, so Brevet cannot withhold them. Release a version "
+                    f"without them (brevet release or brevet rollback), or serve rules through "
+                    f"Brevet (runtime_safety.serve_rules).")
+            return _Ready(lock, pending)
+
+    def _checked_release(self) -> tuple[CapabilitiesLock | None, str]:
+        """The lock of the latest release, and why this agent is not that
+        release, if it is not. An agent on the shadow channel that was never
+        released has neither."""
+        try:
+            self._check_chain()
+            self._check_anchors()
+        except PermissionError as e:
+            return None, str(e).rstrip(".")
+        name, replay = self.manifest.agent, self._chain()
+        body, lock, problem = current_release(self.workdir, self.manifest_path, self.manifest,
+                                              replay)
+        newest, _why = replay.newest_release(name)
+        if body is None and not problem and self._shadow():
+            return None, ""
+        if newest is None:
+            return None, (f"the evidence chain has no release of {name}, so its channel, "
+                          f"{(self.manifest.release or {}).get('channel')}, was never released"
+                          if not self._shadow() else
+                          problem or f"the evidence chain has no release of {name}")
+        recorded = newest["body"]
+        if not self._is_release(self.manifest, recorded) and not self._shadow():
+            return None, (f"the evidence chain's latest release is {recorded.get('to_version')}, "
+                          f"and this manifest is not it. To change or roll back the agent, "
+                          f"release a new version")
+        if problem or lock is None:
+            return None, problem
+        key = recorded.get("signer_public_key")
+        if key and self.signer.has_key and key != self.signer.public_key_hex():
+            return None, ("its latest release names a signing key this workspace does not hold")
+        if not self._shadow():
+            key = key or (self.signer.public_key_hex() if self.signer.has_key else None)
+            if not verify_manifest_signature(self.manifest, key):
+                return None, ("the signature of its manifest does not verify. Release a new "
+                              "version, or return to the shadow channel")
+            releases.ensure_archive(self.workdir, self.manifest, lock, self.manifest_path,
+                                    recorded)
+        return lock, ""
 
     def harness_inventory(self) -> tuple[list, list[str]]:
         """The harness this agent runs with: declared files, the live agent's
@@ -363,13 +420,12 @@ class BrevetAgent:
         return inventory(self.manifest, self.manifest_path, adapter=self.adapter,
                          workdir=self.workdir)
 
-    def _lock_path(self) -> Path:
-        """Beside the manifest, or in the working directory for a manifest
-        given as an object."""
-        return releases.lock_path_for(self.workdir, self.manifest_path)
-
-    def _released_lock(self):
-        return load_lock(self._lock_path())
+    def _released_lock(self) -> CapabilitiesLock | None:
+        """The lock the latest release recorded, whatever file is on disk."""
+        with self._lock:
+            newest, problem = self._chain().newest_release(self.manifest.agent)
+            return None if newest is None or problem else releases.released_lock(
+                self.workdir, self.manifest_path, newest["body"])
 
     def harness_drift(self) -> list[dict[str, str]]:
         """Components that changed since the release this agent runs."""
@@ -377,22 +433,13 @@ class BrevetAgent:
         if lock is None or not lock.harness_sources:
             return []
         live, _ = inventory(self.manifest, self.manifest_path, adapter=self.adapter,
-                            workdir=self.workdir, sources=lock.harness_sources)
+                            workdir=self.workdir, sources=lock.harness_sources,
+                            like=lock.harness)
         return compare(lock.harness, live)
 
     def _check_harness(self, *, block: bool = True) -> None:
         """Record any drift from the released harness once, and outside the
-        shadow channel refuse to run with an unreleased file or agent change,
-        or with a lock that is not the one the signed release names."""
-        channel = self.manifest.release.get("channel", "shadow")
-        signed_digest = (self.manifest.release or {}).get("lockfile_hash")
-        if block and channel != "shadow" and signed_digest:
-            lock = self._released_lock()
-            if lock is None or lock_digest(lock) != signed_digest:
-                raise PermissionError(
-                    f"refusing to run {self.manifest.agent} {self.manifest.version}: its "
-                    f"capabilities.lock is missing or is not the lock its signed release "
-                    f"names.")
+        shadow channel refuse to run with an unreleased file or agent change."""
         changes = self.harness_drift()
         if not changes:
             return
@@ -406,7 +453,7 @@ class BrevetAgent:
                     "changes": changes, "drift_digest": digest})
             self._drift_recorded.add(digest)
         stops = blocking(changes, self.manifest)
-        if block and channel != "shadow" and stops:
+        if block and not self._shadow() and stops:
             names = ", ".join(f"{c['component_id']} ({c['change']})" for c in stops[:5])
             raise PermissionError(
                 f"refusing to run {self.manifest.agent} {self.manifest.version}: its harness "
@@ -415,7 +462,7 @@ class BrevetAgent:
 
     # ------------------------------------------------------------ serving
 
-    def _capabilities(self) -> dict[str, CapabilityObject]:
+    def _capabilities(self) -> Capabilities:
         path = self.store.path
         stamp = (path.stat().st_mtime_ns, path.stat().st_size) if path.exists() else (0, 0)
         if self._caps is None or self._caps[0] != stamp:
@@ -435,93 +482,99 @@ class BrevetAgent:
         mode = self._serve_mode()
         return mode == "prompt" or (mode == "context" and self.adapter.takes_context())
 
-    def _facts(self) -> dict[str, Any]:
-        governing = self._governing_envelopes()
-        invalid = {i["envelope_id"] for i in verify_envelopes(governing)["invalid"]}
-        return chain_facts_from(governing, invalid)
-
     def rules(self, *, task_family: str | None = None,
               lock: CapabilitiesLock | None = None, task: str | None = None,
               context: dict[str, Any] | None = None) -> dict[str, list]:
         """The governed rules this agent receives for a task, sorted from the
-        ones recalled, withheld, out of their validity window or not
-        applicable (see ``brevet.serving.resolve``). Each rule's conditions
-        are matched against the task's family, its text and the condition
-        fields in ``context`` (role, risk_class, environment, domain, ...)."""
-        lock = lock if lock is not None else self._released_lock()
-        if lock is None:
-            return {"rules": [], "recalled": [], "withheld": [], "expired": [],
-                    "not_applicable": []}
-        runtime = ApplicabilityContext.of_task(task, task_family, context)
-        return resolve(lock, self._capabilities(), self._facts(), context=runtime)
+        ones recalled, decided against, withheld, out of their validity window
+        or not applicable (see ``brevet.serving.resolve``). Each rule's
+        conditions are matched against the task's family, its text and the
+        condition fields in ``context`` (role, risk_class, environment,
+        domain, ...)."""
+        with self._lock:
+            lock = lock if lock is not None else self._released_lock()
+            if lock is None:
+                return {k: [] for k in _NOTHING}
+            runtime = ApplicabilityContext.of_task(task, task_family, context)
+            return resolve(lock, self._capabilities(), self._chain(), context=runtime)
 
-    def _recalls_to_acknowledge(self, lock: CapabilitiesLock | None) -> list[tuple[dict, bool]]:
+    def _recalls_to_acknowledge(self, lock: CapabilitiesLock | None
+                                ) -> list[tuple[dict[str, Any], bool]]:
         """Valid recalls this agent has not yet acknowledged, each with
         whether its current release still ships the capability."""
-        facts = self._facts()
-        agent = self.manifest.agent
-        ids = {r.capability_id for r in lock.resolved} if lock else set()
-        hashes = {r.content_hash for r in lock.resolved} if lock else set()
-        seen, out = set(), []
-        for recall in facts["recalls"].values():
-            rid = recall.get("recall_id")
-            if rid in seen or is_acknowledged(facts["acks"], rid, agent, "wrapped"):
-                continue
-            seen.add(rid)
-            shipped = recall.get("capability_id") in ids or (
-                reaches_content(recall) and recall.get("content_hash") in hashes)
-            ours = any(a.get("agent") == agent for a in recall.get("affected_releases") or [])
-            if shipped or ours:
-                out.append((recall, shipped))
-        return out
+        replay = self._chain()
+        names = replay.names_of(self.manifest.agent)
+        shipped = {(replay.recall_of(e.capability_id, e.content_hash) or {}).get("recall_id")
+                   for e in lock.resolved} if lock else set()
+        return [(r, r.get("recall_id") in shipped) for r in (e["body"] for e in replay.recalls)
+                if (r.get("recall_id") in shipped or flagged(r, names))
+                and not is_acknowledged(replay, r.get("recall_id"), names, "wrapped")]
+
+    def _recalled_texts(self, recalls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """What the agent must stop applying, with its text, so an agent that
+        keeps its history can recognise it."""
+        caps = self._capabilities()
+        return [{"capability_id": r.get("capability_id"), "recall_id": r.get("recall_id"),
+                 "reason": r.get("reason"),
+                 "content": caps[r["capability_id"]].content.strip()
+                 if r.get("capability_id") in caps else ""} for r in recalls]
 
     # ------------------------------------------------------------ running
 
     def run(self, task: str, *, task_family: str | None = None,
             context: dict[str, Any] | None = None) -> RunResult:
-        self._check_signed()
-        self._check_harness()
-        lock = self._released_lock()
+        ready = None
+        with suppress(PermissionError):
+            ready = self._ready()
+        if ready is None:
+            with workspace_lock(self.workdir):   # a release elsewhere may be half done
+                pass
+            ready = self._ready()
         reach = self._rules_reach_agent()
-        pending = self._recalls_to_acknowledge(lock)
-        shipped = [r for r, in_lock in pending if in_lock]
-        if shipped and not reach and self.manifest.release.get("channel", "shadow") != "shadow":
-            names = ", ".join(r.get("capability_id", "?") for r in shipped[:5])
-            raise PermissionError(
-                f"refusing to run {self.manifest.agent} {self.manifest.version}: it ships "
-                f"recalled capabilities ({names}) and does not take its rules from Brevet, "
-                f"so Brevet cannot withhold them. Release a version without them (brevet "
-                f"release or brevet rollback), or serve rules through Brevet "
-                f"(runtime_safety.serve_rules).")
-        served = (self.rules(task_family=task_family, lock=lock, task=task,
-                             context=context)["rules"] if reach else None)
-        result = self._invoke(task, task_family=task_family, context=context, rules=served)
-        version = self.manifest.version
-        for recall, in_lock in pending:
+        served, recalled = None, []
+        if reach:
+            found = self.rules(task_family=task_family, lock=ready.lock, task=task,
+                               context=context) if ready.lock else _NOTHING
+            served = found["rules"]
+            named = {r["recall_id"] for r in found["recalled"]}
+            recalled = self._recalled_texts(
+                [r["body"] for r in self._chain().recalls if r["body"].get("recall_id") in named
+                 or any(r["body"] is p for p, _in_lock in ready.pending)])
+        result = self._invoke(task, task_family=task_family, context=context, rules=served,
+                              recalled=recalled)
+        for recall, in_lock in ready.pending:
             if in_lock and not reach:
                 continue  # shadow: nothing was withheld, so nothing is confirmed
             how = (f"withheld from the rules served with task {result.task_id}" if in_lock
-                   else f"release {version} leaves it out")
-            acknowledge(self.ledger, recall, agent=self.manifest.agent, release=version,
-                        serving_point="wrapped", how=how, task_id=result.task_id)
+                   else f"release {self.manifest.version} leaves it out")
+            if reach:
+                how += ", which told the agent to stop applying it"
+            acknowledge(self.ledger, recall, agent=self.manifest.agent,
+                        release=self.manifest.version, serving_point="wrapped", how=how,
+                        task_id=result.task_id)
         return result
 
-    def _evaluation_run(self, task: str, *, task_family: str | None = None) -> RunResult:
+    def _evaluation_run(self, task: str, *, task_family: str | None = None,
+                        context: dict[str, Any] | None = None) -> RunResult:
         """A run for ``agent.evaluate()``. Evaluating an unreleased change is
         how it earns a release, so drift is recorded but stops nothing, the
-        agent receives the rules of the set being evaluated, and the task is
-        marked as an evaluation on the evidence chain."""
+        agent receives the rules of the set being evaluated, the task is
+        marked as an evaluation on the evidence chain, and tools that act are
+        refused, as on the shadow channel."""
         self._check_harness(block=False)
         served = None
         if self._rules_reach_agent() and self._eval_lock is not None:
-            served = self.rules(task_family=task_family, lock=self._eval_lock, task=task)["rules"]
-        return self._invoke(task, task_family=task_family, context=None, rules=served,
+            served = self.rules(task_family=task_family, lock=self._eval_lock, task=task,
+                                context=context)["rules"]
+        return self._invoke(task, task_family=task_family, context=context, rules=served,
                             evaluation=True)
 
     def _invoke(self, task: str, *, task_family: str | None,
                 context: dict[str, Any] | None, rules: list[dict] | None = None,
+                recalled: list[dict[str, Any]] | None = None,
                 evaluation: bool = False) -> RunResult:
         self._guard_tools()
+        self.broker.refuse_unguarded()
         record: dict[str, Any] = {
             "task": task, "task_family": task_family,
             "agent": self.manifest.agent, "agent_version": self.manifest.version,
@@ -529,6 +582,9 @@ class BrevetAgent:
         }
         if evaluation:
             record["evaluation"] = True
+        conditions = {k: str(v) for k, v in (context or {}).items() if k in RUNTIME_FIELDS and v}
+        if conditions:
+            record["conditions"] = conditions
         if rules is not None:
             record["served_rules"] = [r["capability_id"] for r in rules]
         task_id = self.ledger.append("brevet.task", record)
@@ -536,29 +592,69 @@ class BrevetAgent:
         prompt = task
         if rules is not None:
             ctx["brevet"] = {"release": self.manifest.version, "rules": rules}
-            if self._serve_mode() == "prompt" and rules:
-                prompt = f"{rules_text(rules, self.manifest.version)}\n\nTask:\n{task}"
-        token = self.broker.begin(task_id)
+            if recalled:
+                ctx["brevet"]["recalled"] = recalled
+            if self._serve_mode() == "prompt" and (rules or recalled):
+                blocks = [rules_text(rules, self.manifest.version), recalled_text(recalled or [])]
+                prompt = "\n\n".join([*filter(None, blocks), f"Task:\n{task}"])
+        served = [r["capability_id"] for r in rules or []]
         try:
-            output, trace = self.adapter.invoke(prompt, ctx)
-        finally:
-            self.broker.end(task_id, token)
+            with self.broker.running(task_id, evaluation=evaluation):
+                output, trace = self.adapter.invoke(prompt, ctx)
+        except Exception as e:
+            error = f"{type(e).__name__}: {e}"[:500]
+            self.ledger.append("brevet.artefact", {"task_id": task_id, "output": "", "failed": error},
+                               refs=[task_id])
+            if evaluation:   # one repeat that fails is a result, and the others still count
+                return RunResult(task_id, "", rules=served, error=error)
+            raise
         artefact_ref = self.ledger.append("brevet.artefact", {
             "task_id": task_id, "output": output,
             "trace_len": len(trace), "trace": trace[-50:],
         }, refs=[task_id])
-        self._drafts[task_id] = output
-        self._families[task_id] = task_family or "default"
-        return RunResult(task_id, output, trace, artefact_ref,
-                         [r["capability_id"] for r in rules or []])
+        self._keep_draft(task_id, output, task_family or "default")
+        return RunResult(task_id, output, trace, artefact_ref, served)
+
+    def _keep_draft(self, task_id: str, draft: str, family: str) -> None:
+        with self._lock:
+            self._drafts[task_id] = (draft, family)
+            self._drafts.move_to_end(task_id)
+            while len(self._drafts) > _DRAFTS_KEPT:
+                self._drafts.popitem(last=False)
+
+    def _draft_of(self, task_id: str) -> tuple[str, str]:
+        """The draft of a task and its family: at hand, or from the evidence
+        chain when another process ran the task, or this one long ago."""
+        found = self._drafts.get(task_id)
+        if found is not None:
+            return found
+        family, draft = None, None
+        for env in self.ledger.read():
+            body = env.get("body") or {}
+            if env.get("kind") == "brevet.task" and env.get("envelope_id") == task_id:
+                family = body.get("task_family") or "default"
+            elif env.get("kind") == "brevet.artefact" and body.get("task_id") == task_id \
+                    and "output" in body:
+                draft = str(body["output"])
+        if family is None or draft is None:
+            raise KeyError(f"no task '{task_id}' with a draft on the evidence chain")
+        self._keep_draft(task_id, draft, family)
+        return draft, family
 
     def record_final(self, task_id: str, final: str, *,
                      participant: str = "human:unknown", rationale: str = "",
                      tags: list[str] | None = None) -> OverrideRecord | None:
+        """Record the version of a task's output that a person kept. A final
+        that differs from the draft is an override; saving another final for
+        the same task later counts as the same judgement, revised. A workspace
+        whose manifest sets ``capture_overrides: false`` records nothing."""
+        if not captures(self.manifest):
+            return None
+        draft, family = self._draft_of(task_id)
         override = harvest_override(
-            task_id=task_id, draft=self._drafts.get(task_id, ""), final=final,
+            task_id=task_id, draft=draft, final=final,
             participant=participant, rationale=rationale, tags=tags or [],
-            task_family=self._families.get(task_id, "default"),
+            task_family=family,
         )
         if override is None:
             self.ledger.append("brevet.artefact",
@@ -596,48 +692,60 @@ class BrevetAgent:
         registered approvers, ``approval`` must carry their signatures (see
         ``brevet.approvals``)."""
         if decide is None:
-            return self.store.pending()
+            return self.store.pending(self._chain())
         if approver is None:
             raise PermissionError("dawn decisions require approver=<human|mission_group id>")
         cap_id, outcome = decide
         return dawn_decide(self.store, self.ledger, cap_id, outcome,
-                           approver=approver, to_layer=AuthorityLayer(to_layer), notes=notes,
-                           approval=approval)
+                           approver=approver, to_layer=to_layer, notes=notes, approval=approval)
 
     # ----------------------------------------------------------- release
 
     def evaluate(self, *, scorer: Any = None, baseline: bool = False) -> dict[str, Any]:
-        """Run the override-compiled eval cases. By default the agent is given
-        the capabilities the next release would lock (the 'after' run); with
-        ``baseline=True``, those of the current release (the 'before' run).
-        The run records what it evaluated, so a release can be bound to it."""
+        """Run the override-compiled eval cases. By default the agent runs with
+        what the next release would ship: agent.yaml as it is on disk and the
+        capabilities promoted so far (the 'after' run). With
+        ``baseline=True`` it runs with the manifest and capabilities of the
+        current release (the 'before' run). The run records what it evaluated,
+        so a release can be bound to it. Nothing is acted on: calls to act and
+        controlled_act tools are refused."""
         from brevet.runner import EvalRunner
-        self._sync_manifest()
-        harness = self.harness_inventory()
+        with self._lock:
+            self._sync_manifest()
+            newest, problem = self._chain().newest_release(self.manifest.agent)
+        running, manifest = self.manifest, self.manifest
         if baseline:
-            lock = self._released_lock() or CapabilitiesLock(
-                agent=self.manifest.agent, agent_version=self.manifest.version)
-        else:
-            lock = build_lock(self.manifest, self.store, harness, ledger=self.ledger)
-        meta = {"agent": self.manifest.agent, "agent_version": self.manifest.version,
-                "baseline": baseline,
-                "capability_set": capability_set_digest(lock.resolved),
-                "capabilities": [r.capability_id for r in lock.resolved],
-                "harness": harness_digests(harness[0], harness[1]),
-                "harness_sources": sorted(harness[1]),
-                "manifest_core": manifest_core(self.manifest)}
-        self._eval_lock = lock
+            current = newest["body"] if newest is not None and not problem else None
+            kept = releases.archived_release(self.workdir, current) if current else None
+            manifest = kept.manifest.model_copy(deep=True) if kept else manifest
+        elif self.manifest_path is not None and self.manifest_path.exists():
+            manifest = self._fresh_manifest()
+        self.manifest = manifest
         try:
+            harness = self.harness_inventory()
+            if baseline:
+                lock = self._released_lock() or CapabilitiesLock(
+                    agent=manifest.agent, agent_version=manifest.version)
+            else:
+                lock = build_lock(manifest, self.store, harness, ledger=self.ledger)
+            meta = {"agent": manifest.agent, "agent_version": manifest.version,
+                    "baseline": baseline,
+                    "capability_set": capability_set_digest(lock.resolved),
+                    "capabilities": [r.capability_id for r in lock.resolved],
+                    "harness": harness_digests(harness[0], harness[1]),
+                    "harness_sources": sorted(harness[1]),
+                    "manifest_core": manifest_core(manifest)}
+            self._eval_lock = lock
             return EvalRunner(self, scorer=scorer).run(meta)
         finally:
             self._eval_lock = None
+            self.manifest = running
 
-    def _fresh_manifest(self) -> None:
+    def _fresh_manifest(self) -> AgentManifest:
+        """agent.yaml as it is on disk, or the manifest this agent was given."""
         if self.manifest_path and self.manifest_path.exists():
-            fresh = self._read_manifest_file()
-            if fresh is None:
-                raise ValueError(f"cannot read {self.manifest_path}; fix it, then release")
-            self.manifest = fresh
+            return read_manifest(self.manifest_path)
+        return self.manifest
 
     def release(self, *, to_version: str, channel: str = "shadow",
                 approver: str, evals: tuple[Any, Any] | None = None,
@@ -652,18 +760,18 @@ class BrevetAgent:
         ``evaluate(baseline=True)`` and ``evaluate()``), and the gate's deltas
         come from them. Without runs, ``delta_in`` and ``delta_out`` are
         recorded as attested by the approver."""
-        self._fresh_manifest()
-        harness = self.harness_inventory()
-        summary = releases.evidence(self.ledger, self.store, self.manifest, harness,
-                                    to_version=to_version, approver=approver,
-                                    previous_lock=self._released_lock(), evals=evals,
-                                    delta_in=delta_in, delta_out=delta_out)
-        manifest, lock, record = _release(
-            self.manifest, self.store, self.ledger, self.signer,
-            to_version=to_version, channel=ReleaseChannel(channel), approver=approver,
-            eval_summary=summary, rationale=rationale, approval=approval, harness=harness)
-        self.manifest = manifest
-        releases.publish(self.workdir, manifest, lock, self.manifest_path)
+        with self._with(self._fresh_manifest()):
+            for text in releases.release_warnings(self.manifest, self.manifest_path,
+                                                  self.workdir):
+                warnings.warn(f"brevet: {text}", stacklevel=2)
+            harness = self.harness_inventory()
+            summary = releases.evidence(self.ledger, self.store, self.manifest, harness,
+                                        to_version=to_version, approver=approver, evals=evals,
+                                        delta_in=delta_in, delta_out=delta_out)
+            self.manifest, _lock, record = releases.ship(
+                self.workdir, self.manifest_path, self.manifest, self.store, self.ledger,
+                self.signer, to_version=to_version, channel=channel, approver=approver,
+                eval_summary=summary, rationale=rationale, approval=approval, harness=harness)
         return record
 
     def rollback(self, to_version: str, *, approver: str, as_version: str | None = None,
@@ -675,24 +783,21 @@ class BrevetAgent:
         recalled since. The agent's own code is restored from version
         control; until it matches, the drift check stops runs outside
         shadow."""
-        self._fresh_manifest()
-        manifest, _lock, record, _plan = releases.rollback(
-            self.workdir, self.ledger, self.store, self.signer, self.manifest_path,
-            self.manifest, target=to_version, approver=approver, as_version=as_version,
-            channel=channel, rationale=rationale, approval=approval,
-            remove_added=remove_added)
-        self.manifest = manifest
+        with self._with(self._fresh_manifest()):
+            self.manifest, _lock, record, _plan = releases.rollback(
+                self.workdir, self.ledger, self.store, self.signer, self.manifest_path,
+                self.manifest, target=to_version, approver=approver, as_version=as_version,
+                channel=channel, rationale=rationale, approval=approval,
+                remove_added=remove_added)
         return record
 
     def recall(self, capability_id: str, *, reason: str, issued_by: str,
                reason_class: str = "incorrect", severity: str = "high",
                action: str = "rollback",
                approval: dict[str, Any] | None = None) -> RecallNotice:
-        releases_ = [ReleaseRecord(**e["body"]) for e in self.ledger.read("brevet.release")]
         return _recall(self.store, self.ledger, capability_id, reason=reason,
                        reason_class=reason_class, severity=severity,
-                       issued_by=issued_by, releases=releases_, action=action,
-                       approval=approval)
+                       issued_by=issued_by, action=action, approval=approval)
 
     # ------------------------------------------------------------- audit
 
@@ -726,13 +831,25 @@ class BrevetAgent:
             "signed": bool(self.manifest.signature),
             "capabilities": by_layer,
             "revoked": revoked,
-            "pending_dawn": len(self.store.pending()),
+            "pending_dawn": len(self.store.pending(self._chain())),
             "rules_served": self._serve_mode() if self._rules_reach_agent() else "none",
             "tools_guarded": list(self.broker.guarded),
+            "tools_unguarded": sorted(self.broker.unguarded),
             "anchors": anchors.configured(self.workdir, self.manifest),
             "envelopes": n,
             "chain_ok": ok,
         }
+
+
+def recalled_text(recalled: list[dict[str, Any]]) -> str:
+    """The recalled rules as a plain block that tells an agent to drop them."""
+    if not recalled:
+        return ""
+    lines = [("Recalled rules: people have withdrawn these. Stop applying them now, even where "
+              "they appear earlier in this conversation:")]
+    lines += [f"- {r['content'] or r['capability_id']}".replace("\n", "\n  ")
+              + (f" (withdrawn: {r['reason']})" if r.get("reason") else "") for r in recalled]
+    return "\n".join(lines)
 
 
 # Backwards-compatible alias (v0.0.1 name).
@@ -743,19 +860,20 @@ def wrap(target: Any, *, manifest: str | Path | AgentManifest | None = None,
          adapter: str | None = None, workdir: str | Path = ".brevet",
          assist: ModelAssist | None = None,
          grantor: Callable[[str, dict[str, Any]], str | None] | None = None) -> BrevetAgent:
-    """Wrap any agent. Zero config required: if no manifest exists, a
-    signature-conformant one is generated and persisted to <workdir>/agent.yaml.
+    """Wrap any agent. Zero config required: without a manifest, the one that
+    belongs to the workspace is used (``agent.yaml`` beside the folder, or
+    inside it), and a starter manifest is written inside when there is none.
     ``grantor`` is asked to grant each controlled_act tool call (see
     ``brevet.broker``)."""
-    workdir = Path(workdir)
+    wd = absolute(workdir)
     manifest_path: Path | None = None
 
     if isinstance(manifest, AgentManifest):
         m = manifest
     else:
-        manifest_path = Path(manifest) if manifest else workdir / "agent.yaml"
+        manifest_path = absolute(manifest) if manifest else find_manifest(wd, or_inside=True)
         if manifest_path.exists():
-            m = AgentManifest(**yaml.safe_load(manifest_path.read_text(encoding="utf-8")))
+            m = read_manifest(manifest_path)
         else:
             m = _default_manifest(_slug(target))
             manifest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -763,5 +881,5 @@ def wrap(target: Any, *, manifest: str | Path | AgentManifest | None = None,
                 m.model_dump(exclude_none=False), sort_keys=False), encoding="utf-8")
 
     adapter_name = adapter or detect(target)
-    return BrevetAgent(get_adapter(adapter_name)(target), m, workdir,
+    return BrevetAgent(get_adapter(adapter_name)(target), m, wd,
                        manifest_path=manifest_path, assist=assist, grantor=grantor)

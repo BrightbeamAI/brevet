@@ -111,7 +111,8 @@ def test_mcp_server_exposes_lifecycle(tmp_path):
     assert {"brevet_status", "brevet_dream", "brevet_dawn_pending", "brevet_dawn_decide",
             "brevet_release", "brevet_recall", "brevet_verify",
             "brevet_active"} <= tools
-    # status tool runs against an empty workdir without error
+    # verify runs against an empty workspace without error
+    (tmp_path / ".brevet").mkdir()
     result = asyncio.run(server.call_tool("brevet_verify", {}))
     # unwrap across SDK result shapes: 2.x CallToolResult.content,
     # 1.x (content, meta) tuples, or a bare content list
@@ -151,13 +152,13 @@ def test_mcp_brevet_active_serves_governed_rules(tmp_path):
     for i in range(3):
         call("brevet_record", {
             "task": f"draft item {i}", "family": "assistant_conduct",
-            "draft": "prose with an em dash — here",
+            "draft": "prose with an em dash \u2014 here",
             "final": "prose without an em dash, here",
             "rationale": "house style", "tags": "no-em-dashes"})
     assert call("brevet_dream")["candidates"] >= 1
     pending = call("brevet_dawn_pending")
-    rule_ids = [c["capability_id"] for c in pending if c["kind"] == "prompt_rule"]
-    assert rule_ids
+    rule_ids = [c["capability_id"] for c in pending["rules"]]
+    assert rule_ids and pending["eval_cases_waiting"] == len(pending["eval_cases"])
     for cid in rule_ids:
         call("brevet_dawn_decide", {"capability_id": cid, "outcome": "promote",
                                     "approver": "mission_group:rft"})

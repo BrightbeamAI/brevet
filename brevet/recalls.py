@@ -19,44 +19,16 @@ recalled capability no longer reaches the agent:
 
 A recall is complete when every agent that shipped the capability has
 acknowledged it. ``brevet recalls`` and ``brevet_status`` show what is
-still open.
+still open. A recall that lacks the signatures its workspace requires is no
+recall, and is left out everywhere here.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from brevet.models import CapabilitiesLock, _now
-
-
-def recalls_on_chain(ledger, invalid: set[str] | None = None) -> list[dict[str, Any]]:
-    """Every valid recall notice on the chain, in order."""
-    invalid = invalid or set()
-    return [e["body"] for e in ledger.read("brevet.recall")
-            if e.get("envelope_id") not in invalid]
-
-
-def acks_on_chain(ledger) -> list[dict[str, Any]]:
-    return [e["body"] for e in ledger.read("brevet.recall_ack")]
-
-
-def reaches_content(recall: dict[str, Any]) -> bool:
-    """Whether a recall withdraws the content itself, wherever it appears,
-    or only one copy of it: a recall of a byte-identical duplicate
-    (``reason_class: duplicate``) leaves the content to the copy that stays."""
-    return recall.get("reason_class") != "duplicate"
-
-
-def affecting(lock: CapabilitiesLock | None, recalls: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The recalls that hit a capability in this lock (by id, or by identical
-    content unless the recall withdrew one duplicate copy)."""
-    if lock is None:
-        return []
-    ids = {r.capability_id for r in lock.resolved}
-    hashes = {r.content_hash for r in lock.resolved}
-    return [r for r in recalls
-            if r.get("capability_id") in ids
-            or (reaches_content(r) and r.get("content_hash") in hashes)]
+from brevet.models import _now
+from brevet.replay import Replay
 
 
 def acknowledge(ledger, recall: dict[str, Any], *, agent: str, release: str | None,
@@ -71,24 +43,31 @@ def acknowledge(ledger, recall: dict[str, Any], *, agent: str, release: str | No
                          refs=[x for x in (task_id, recall.get("capability_id")) if x])
 
 
-def is_acknowledged(acks: list[dict[str, Any]], recall_id: str, agent: str,
+def is_acknowledged(replay: Replay, recall_id: str | None, names: set[str | None],
                     serving_point: str | None = None) -> bool:
-    return any(a.get("recall_id") == recall_id and a.get("agent") == agent
-               and (serving_point is None or a.get("serving_point") == serving_point)
-               for a in acks)
+    """Whether an agent, under any of its names, confirmed a recall."""
+    return any(a["body"].get("recall_id") == recall_id and a["body"].get("agent") in names
+               and serving_point in (None, a["body"].get("serving_point"))
+               for a in replay.acks)
 
 
-def status(ledger, invalid: set[str] | None = None) -> list[dict[str, Any]]:
+def flagged(recall: dict[str, Any], names: set[str | None]) -> bool:
+    """Whether a recall flagged a release of an agent, under any of its names."""
+    return any(a.get("agent") in names for a in recall.get("affected_releases") or [])
+
+
+def status(ledger, replay: Replay | None = None) -> list[dict[str, Any]]:
     """Each recall with the agents that shipped it, who has acknowledged it,
     and whether it is complete."""
-    acks = acks_on_chain(ledger)
+    replay = replay or Replay(ledger.read())
     out = []
-    for r in recalls_on_chain(ledger, invalid):
+    for r in (e["body"] for e in replay.recalls):
         agents = sorted({a.get("agent") for a in r.get("affected_releases") or []
                          if a.get("agent")})
-        confirmed = [a for a in acks if a.get("recall_id") == r.get("recall_id")]
+        confirmed = [a["body"] for a in replay.acks
+                     if a["body"].get("recall_id") == r.get("recall_id")]
         waiting = [name for name in agents
-                   if not any(a.get("agent") == name for a in confirmed)]
+                   if not is_acknowledged(replay, r.get("recall_id"), replay.names_of(name))]
         out.append({"recall_id": r.get("recall_id"), "capability_id": r.get("capability_id"),
                     "issued_at": r.get("issued_at"), "reason": r.get("reason"),
                     "action": r.get("action"),

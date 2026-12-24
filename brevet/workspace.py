@@ -8,12 +8,14 @@ which lock a change takes.
 
 The manifest is the one named explicitly, or else the ``agent.yaml`` beside
 the workspace folder (where ``brevet init`` writes it), or else the one inside
-it (where ``brevet.wrap`` writes a starter manifest).
+it (where ``brevet.wrap`` writes a starter manifest). Where both exist, a
+released one counts before one that was never released.
 """
 
 from __future__ import annotations
 
 import os
+import shlex
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +30,12 @@ if TYPE_CHECKING:
     from brevet.canonical import Signer
     from brevet.ledger import Ledger
     from brevet.lifecycle import CapabilityStore
+
+
+class NotNow(PermissionError):
+    """A refusal that has nothing to do with the decision asked for: a chain
+    that does not verify, a folder that cannot be written, a source that does
+    not answer. The same request can go through later."""
 
 
 class NoWorkspace(FileNotFoundError):
@@ -45,19 +53,36 @@ def absolute(path: str | Path) -> Path:
     return Path(os.path.abspath(os.path.expanduser(str(path))))
 
 
+class _Loader(yaml.SafeLoader):
+    """YAML as a manifest uses it. A date stays the text that was written: a
+    manifest is signed as JSON, which has no dates."""
+
+
+_Loader.yaml_implicit_resolvers = {
+    first: [r for r in resolvers if r[0] != "tag:yaml.org,2002:timestamp"]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()}
+
+
 def read_manifest(path: str | Path) -> AgentManifest:
     """The manifest at ``path``. Text that is not a manifest raises
     ``UnreadableManifest`` with the file and the reason in its message."""
     p = Path(path)
     try:
-        data = yaml.safe_load(p.read_text(encoding="utf-8"))
+        text = p.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        raise UnreadableManifest(f"{p} is not UTF-8 text") from None
+    return parse_manifest(text, p)
+
+
+def parse_manifest(text: str, p: Path) -> AgentManifest:
+    """``read_manifest`` for text already read from ``p``."""
+    try:
+        data = yaml.load(text, Loader=_Loader)
     except yaml.YAMLError as e:
         mark = getattr(e, "problem_mark", None)
         where = f" at line {mark.line + 1}" if mark is not None else ""
         reason = getattr(e, "problem", None) or "it is not valid YAML"
         raise UnreadableManifest(f"{p} is not valid YAML{where}: {reason}") from None
-    except UnicodeDecodeError:
-        raise UnreadableManifest(f"{p} is not UTF-8 text") from None
     if not isinstance(data, dict):
         raise UnreadableManifest(f"{p} is not a manifest: it must be a list of settings "
                                  f"that starts with agent: <name>")
@@ -69,12 +94,50 @@ def read_manifest(path: str | Path) -> AgentManifest:
         raise UnreadableManifest(f"{p} is not a valid manifest ({detail})") from None
 
 
-def find_manifest(workdir: str | Path) -> Path:
+def unknown_settings(path: str | Path) -> list[str]:
+    """Top-level settings of a manifest that Brevet does not know, which have
+    no effect. A name that starts with ``x-`` is the owner's own note."""
+    p = Path(path)
+    data = yaml.load(p.read_text(encoding="utf-8"), Loader=_Loader)
+    return sorted(str(k) for k in data if k not in AgentManifest.model_fields
+                  and not str(k).startswith("x-")) if isinstance(data, dict) else []
+
+
+def find_manifest(workdir: str | Path, *, or_inside: bool = False) -> Path:
     """Where the manifest of a workspace is: beside the folder, or inside it.
-    Without either, the place ``brevet init`` would write it."""
+    Without either, the place ``brevet init`` would write it, or the place
+    ``brevet.wrap`` does with ``or_inside``. An ``agent.yaml`` of some other
+    tool beside the folder is no manifest of Brevet's."""
     wd = absolute(workdir)
     beside, inside = wd.parent / "agent.yaml", wd / "agent.yaml"
-    return inside if inside.exists() and not beside.exists() else beside
+    outer, inner = _is_manifest(beside), _is_manifest(inside)
+    if outer and inner:
+        return inside if _released(inside) and not _released(beside) else beside
+    return beside if outer or not (inner or or_inside) else inside
+
+
+def _is_manifest(path: Path) -> bool:
+    """Whether a file is a manifest or a damaged one, which its owner has to
+    see. A file that reads as something else belongs to another tool."""
+    if not path.exists():
+        return False
+    try:
+        data = yaml.load(path.read_text(encoding="utf-8"), Loader=_Loader)
+    except (yaml.YAMLError, UnicodeDecodeError, OSError):
+        return True
+    return not isinstance(data, dict) or isinstance(data.get("agent"), str) \
+        or bool(_BLOCKS & set(data))
+
+
+#: The blocks of a manifest that no other tool's file is likely to have.
+_BLOCKS = {"identity_policy", "prompt_architecture", "cognitive_core", "runtime_safety"}
+
+
+def _released(path: Path) -> bool:
+    try:
+        return bool(read_manifest(path).signature)
+    except (UnreadableManifest, OSError):
+        return False
 
 
 def ledger_path(workdir: str | Path, manifest: AgentManifest | None) -> Path:
@@ -139,13 +202,18 @@ class Workspace:
 
 def open_workspace(workdir: str | Path, manifest_path: str | Path | None = None, *,
                    create: bool = False) -> Workspace:
-    """The workspace at ``workdir``. A folder that is not there raises
-    ``NoWorkspace``, unless ``create`` is set, so a mistyped path never makes a
-    second workspace beside the real one."""
+    """The workspace at ``workdir``. A ``.brevet`` that is not there is made
+    when its manifest exists, as in a fresh clone of a project that keeps
+    ``agent.yaml`` and leaves the workspace out; any other folder only with
+    ``create``. Otherwise a missing one raises ``NoWorkspace``, so a mistyped
+    path never makes a second workspace beside the real one."""
     wd = absolute(workdir)
-    if create:
+    mpath = absolute(manifest_path) if manifest_path else find_manifest(wd)
+    if create or (not wd.is_dir() and wd.name == ".brevet" and mpath.exists()):
         ensure_workdir(wd)
     elif not wd.is_dir():
-        raise NoWorkspace(f"no Brevet workspace at {wd}. Create one with 'brevet init', or "
-                          f"give the folder that holds the evidence chain with --workdir")
-    return Workspace(wd, absolute(manifest_path) if manifest_path else find_manifest(wd))
+        raise NoWorkspace(
+            f"no Brevet workspace at {wd}. Create one with 'brevet init --directory "
+            f"{shlex.quote(str(wd.parent))} --owner human:<email>', or give the folder that "
+            f"holds it with --workdir, or BREVET_HOME for a server")
+    return Workspace(wd, mpath)
