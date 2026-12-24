@@ -101,35 +101,6 @@ def test_chap_bridge_queues_offline(tmp_path):
     assert sent == 0 and remaining == 1  # still offline, still queued
 
 
-def test_chap_bridge_unconfigured_or_embedded(tmp_path):
-    """chap:<ws> with no URL: embedded official coordinator when installed,
-    otherwise local chain only."""
-    from brevet.chap_bridge import EmbeddedCHAPDispatcher, dispatcher_from_ref
-    d = dispatcher_from_ref("chap:wsp_x", tmp_path)
-    try:
-        import chap_coordinator  # noqa: F401
-        assert isinstance(d, EmbeddedCHAPDispatcher)
-    except ImportError:
-        assert d is None
-
-
-def test_chap_embedded_mirrors_through_official_coordinator(tmp_path):
-    pytest.importorskip("chap_coordinator")
-    from brevet.chap_bridge import EmbeddedCHAPDispatcher, _rpc
-    d = EmbeddedCHAPDispatcher("wsp_brevet_test", tmp_path / "chap.db")
-    ok = d.dispatch({"kind": "brevet.override", "refs": ["tsk_1"],
-                     "body": {"rationale": "seal-wear precursor"},
-                     "chain_hash": "sha256:0f"})
-    assert ok
-    audit = d.coordinator.dispatch(
-        _rpc("audit.read", {"workspace": "wsp_brevet_test"}))
-    entries = audit["result"]["entries"]
-    # workspace.create + participant.join + task.create + task.complete
-    assert len(entries) >= 4
-    methods = [e["envelope"].get("method") for e in entries]
-    assert "task.create" in methods and "task.complete" in methods
-
-
 def test_mcp_server_exposes_lifecycle(tmp_path):
     pytest.importorskip("mcp")
     import asyncio

@@ -37,24 +37,19 @@ from __future__ import annotations
 
 import json
 import os
-import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 from brevet.canonical import Signer
+from brevet.chap_client import PARTICIPANT, CHAPClient, Refused, Unreachable
 from brevet.models import _now, new_id
 
 #: Envelope kinds after which the head is anchored automatically.
 ANCHORED_KINDS = frozenset({
     "brevet.promotion", "brevet.release", "brevet.recall", "brevet.approver",
     "brevet.recall_ack", "brevet.consent", "brevet.candidate", "brevet.eval_run"})
-PARTICIPANT = "agent:brevet_runtime"
-_DOWN: dict[str, float] = {}   # coordinators that just failed, skipped for a while
-_DOWN_FOR = 300.0
 
 
 def config_dir() -> Path:
@@ -164,61 +159,44 @@ class CHAPTarget:
     def __init__(self, ref: str, workdir: Path):
         self.ref = ref
         spec = ref[5:]
-        self.workspace, _, url = spec.partition("@")
+        workspace, _, url = spec.partition("@")
         url = url or os.environ.get("BREVET_CHAP_URL", "")
-        if not (self.workspace and url):
+        if not (workspace and url):
             raise ValueError(f"anchor {ref} needs a served coordinator, written "
                              f"chap:<workspace>@<url>: an embedded coordinator lives "
                              f"inside the workspace it would anchor")
-        self.url = url.rstrip("/")
-        self._ready = False
-
-    def _post(self, method: str, params: dict[str, Any]) -> dict[str, Any] | None:
-        call = {"jsonrpc": "2.0", "id": new_id("rpc"), "method": method, "params": params}
-        req = urllib.request.Request(self.url, data=json.dumps(call).encode("utf-8"),
-                                     headers={"Content-Type": "application/json"},
-                                     method="POST")
-        if _DOWN.get(self.ref, 0.0) > time.monotonic():
-            return None
-        try:
-            with urllib.request.urlopen(req, timeout=3.0) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, ValueError):
-            _DOWN[self.ref] = time.monotonic() + _DOWN_FOR
-            return None
-
-    def _ensure(self) -> bool:
-        if self._ready:
-            return True
-        for method, params in (
-                ("workspace.create", {"workspace": self.workspace}),
-                ("participant.join", {"workspace": self.workspace, "from": PARTICIPANT,
-                                      "type": "agent", "role": "drafter"})):
-            out = self._post(method, params)
-            if out is None:
-                return False
-            error = out.get("error")
-            if error and "already" not in str(error.get("message", "")).lower():
-                return False
-        self._ready = True
-        return True
+        self.client = CHAPClient(url, workspace, keys=Path(workdir) / "keys", timeout=3.0)
 
     def write(self, record: dict[str, Any]) -> bool:
-        if not self._ensure():
+        """Each head is one CHAP task, finished as soon as it is made, so no
+        anchor waits in anyone's list of open work."""
+        try:
+            self.client.join()
+            task = self.client.call("task.create", kind="brevet.anchor", input=record,
+                                    assignee=PARTICIPANT,
+                                    idempotency_key=f"{record.get('chain_hash')}:{record.get('count')}")
+        except (Unreachable, Refused):
             return False
-        out = self._post("task.create", {"workspace": self.workspace, "from": PARTICIPANT,
-                                         "kind": "brevet.anchor", "input": record,
-                                         "assignee": PARTICIPANT})
-        return out is not None and "error" not in out
+        try:
+            if task.get("state") != "completed":
+                self.client.call("task.complete", task_id=task["task_id"],
+                                 output={"chain_hash": record.get("chain_hash")})
+        except (Unreachable, Refused, KeyError):
+            pass   # the head is on the log already, which is what counts
+        return True
 
     def read(self, workspace: str) -> list[dict[str, Any]] | None:
-        out = self._post("audit.read", {"workspace": self.workspace, "from": PARTICIPANT,
-                                        "filter": {"method": "task.create",
-                                                   "from": PARTICIPANT}})
-        if out is None or "error" in out:
+        ours = {"method": "task.create", "from": PARTICIPANT}
+        try:
+            try:
+                out = self.client.call("audit.read", filter=ours)
+            except Refused:   # a server that shows its log to members only
+                self.client.join()
+                out = self.client.call("audit.read", filter=ours)
+        except (Unreachable, Refused):
             return None
         records = []
-        for entry in (out.get("result") or {}).get("entries", []):
+        for entry in out.get("entries") or []:
             params = (entry.get("envelope") or {}).get("params") or {}
             rec = params.get("input")
             if params.get("kind") == "brevet.anchor" and isinstance(rec, dict) \
