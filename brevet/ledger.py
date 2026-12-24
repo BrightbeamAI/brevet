@@ -44,7 +44,7 @@ from typing import Any
 from brevet.anchor import ANCHORED_KINDS
 from brevet.canonical import chain_hash
 from brevet.models import new_id
-from brevet.workdir import file_lock
+from brevet.workdir import _is_whole, append_line, file_lock
 
 GENESIS = "sha256:" + "0" * 64
 _TAIL_WINDOW = 1 << 20  # bytes read from the end of the file to find the last hash
@@ -73,8 +73,7 @@ def _chain_hash_of(raw: bytes) -> str | None:
 class Ledger:
     def __init__(self, path: Path | str, dispatcher: Any | None = None, *,
                  manifest: Any = None, anchoring: bool = True):
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = Path(path)  # its folder is created by the first append
         self.dispatcher = dispatcher  # optional live CHAP mirror (fails soft)
         self.manifest = manifest      # where anchors may be declared
         self.anchoring = anchoring
@@ -120,14 +119,17 @@ class Ledger:
             envelope["chain_hash"] = chain_hash(
                 {k: v for k, v in envelope.items() if k != "chain_hash"}, prev
             )
-            with self.path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(envelope, ensure_ascii=False) + "\n")
+            append_line(self.path, json.dumps(envelope, ensure_ascii=False))
             self._prev = envelope["chain_hash"]
             after = self.path.stat()
             for callback in self.on_append:
                 callback(before, after)
         if self.dispatcher is not None:
-            self.dispatcher.dispatch(envelope)
+            try:
+                self.dispatcher.dispatch(envelope)
+            except Exception as e:  # noqa: BLE001 - the local chain already holds the envelope
+                import warnings
+                warnings.warn(f"brevet: could not mirror {kind} to CHAP: {e}", stacklevel=2)
         if self.anchoring and kind in ANCHORED_KINDS:
             self.anchor()
         return envelope["envelope_id"]
@@ -164,17 +166,20 @@ class Ledger:
 
     def verify(self) -> tuple[bool, int]:
         """Independent replay of the chain. Returns (ok, envelopes_checked):
-        on a break, the number of intact envelopes before it."""
+        on a break, the number of intact envelopes before it. A last line cut
+        off while it was being written is no envelope yet, and the next append
+        sets it aside; every other damaged line is a break."""
         prev, n = GENESIS, 0
         if not self.path.exists():
             return True, 0
-        with self.path.open(encoding="utf-8", errors="replace") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
+        with self.path.open("rb") as f:
+            for raw in f:
+                if not raw.strip():
                     continue
+                if not raw.endswith(b"\n") and not _is_whole(raw):
+                    return True, n
                 try:
-                    env = json.loads(line)
+                    env = json.loads(raw)
                 except ValueError:
                     return False, n
                 if not isinstance(env, dict):

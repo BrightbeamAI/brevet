@@ -238,10 +238,35 @@ def test_a_damaged_line_is_a_break_not_a_crash(tmp_path):
     for i in range(3):
         led.append("brevet.task", {"i": i})
     with (tmp_path / "ledger.jsonl").open("a") as f:
-        f.write('{"envelope_id": "half-writt')
+        f.write('{"envelope_id": "half-writt\n')
     led2 = Ledger(tmp_path / "ledger.jsonl")
     assert led2.verify() == (False, 3)
     assert len(list(led2.read())) == 3
+
+
+def test_a_line_cut_off_at_the_end_is_set_aside(tmp_path):
+    path = tmp_path / "ledger.jsonl"
+    led = Ledger(path)
+    for i in range(3):
+        led.append("brevet.task", {"i": i})
+    with path.open("a") as f:  # a full disk or a killed process stops mid-write
+        f.write('{"envelope_id": "half-writt')
+    assert Ledger(path).verify() == (True, 3)
+    Ledger(path).append("brevet.task", {"i": 3})
+    assert Ledger(path).verify() == (True, 4)
+    assert "half-writt" in (tmp_path / "ledger.jsonl.torn").read_text()
+
+
+def test_a_whole_last_line_without_a_newline_still_counts(tmp_path):
+    path = tmp_path / "ledger.jsonl"
+    led = Ledger(path)
+    for i in range(3):
+        led.append("brevet.task", {"i": i})
+    path.write_bytes(path.read_bytes()[:-1])  # an editor that drops the final newline
+    assert Ledger(path).verify() == (True, 3)
+    Ledger(path).append("brevet.task", {"i": 3})
+    assert Ledger(path).verify() == (True, 4)
+    assert not (tmp_path / "ledger.jsonl.torn").exists()
 
 
 def _append_many(path, n):

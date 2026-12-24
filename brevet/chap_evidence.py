@@ -47,8 +47,9 @@ import json
 import urllib.error
 import urllib.request
 from collections import Counter
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from brevet.ledger import Ledger
 from brevet.models import OverrideRecord, new_id
