@@ -48,7 +48,7 @@ import urllib.error
 import urllib.request
 from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from brevet.ledger import Ledger
 from brevet.models import OverrideRecord, new_id
@@ -57,6 +57,8 @@ from brevet.workdir import ensure_workdir
 GENESIS = "sha256:" + "0" * 64
 _DECIDE_METHODS = {"decide.override", "decide.approve", "decide.reject"}
 INGEST_TAG = "chap-ingest"
+#: The kind of task Brevet's own CHAP anchor target creates (brevet.anchor.CHAPTarget).
+ANCHOR_KIND = "brevet.anchor"
 
 
 # ------------------------------------------------------------ sources
@@ -280,6 +282,7 @@ def _ingest_workspace(
     available: Counter[str] | None = None,
     matched: Counter[str] | None = None,
     imported: set[tuple[str, int]] | None = None,
+    create_ids: Mapping[int, str] | None = None,
 ) -> dict[str, int]:
     tasks: dict[str, _TaskContext] = {}
     pending: list[_TaskContext] = []
@@ -293,14 +296,29 @@ def _ingest_workspace(
         method, params = env.get("method"), env.get("params", {})
         task_id = params.get("task_id") or ""
         if method == "task.create":
-            # task.create carries no task_id in its params; the id arrives in
-            # the response, which the audit log does not store. Bind the
-            # context to the first task-scoped call that follows (FIFO).
+            if params.get("kind") == ANCHOR_KIND:
+                # Brevet's own anchor record (anchor.CHAPTarget), not work to
+                # learn from. It is never completed, so leaving it pending
+                # would bind the next task's verdicts to the wrong context.
+                continue
             ctx = _TaskContext()
             ctx.kind = params.get("kind", "chap_task")
             ctx.request = str((params.get("input") or {}).get("request", ""))
             ctx.delegator = params.get("from", "")
-            pending.append(ctx)
+            # task.create carries no task_id in its params; the id arrives in
+            # the response, which the audit log does not store. Bind exactly
+            # where the id is known: from the caller (``create_ids``, e.g. read
+            # from the coordinator's task list) or from the entry itself, for
+            # coordinators that record it. Otherwise bind the context to the
+            # first task-scoped call that follows (FIFO), which misfiles
+            # verdicts when tasks are completed out of order.
+            created = ((create_ids or {}).get(entry.get("seq"))
+                       or entry.get("task_id")
+                       or (entry.get("outcome") or {}).get("task_id"))
+            if created:
+                tasks.setdefault(str(created), ctx)
+            else:
+                pending.append(ctx)
         elif method in {"task.complete", "review.request"} and task_id:
             ctx = tasks.get(task_id)
             if ctx is None:
@@ -385,12 +403,16 @@ def ingest(
     workspace: str | None = None,
     strict: bool = False,
     family_map: dict[str, str] | None = None,
+    create_ids: Mapping[str, Mapping[int, str]] | None = None,
 ) -> dict[str, Any]:
     """Ingest CHAP verdicts into the brevet ledger. Returns a summary dict.
 
     ``source``: JSONL file/dir, ``.db`` SQLite store, or coordinator URL.
     ``workspace``: required for store/URL sources; inferred for JSONL.
     ``strict``: fail instead of ingesting when the chain does not verify.
+    ``create_ids``: per workspace, the task id each ``task.create`` entry
+    made, keyed by the entry's ``seq``. CHAP's audit log does not record it,
+    so without it a create is bound to the next task completed (FIFO).
     """
     wd = ensure_workdir(workdir)
     ledger = Ledger(wd / "ledger.jsonl")
@@ -429,7 +451,8 @@ def ingest(
         counts = _ingest_workspace(ledger, ws, entries,
                                    cursors.get(key, -1), family_map,
                                    available=available, matched=matched,
-                                   imported=imported)
+                                   imported=imported,
+                                   create_ids=(create_ids or {}).get(ws))
         if entries:
             cursors[key] = max(e.get("seq", -1) for e in entries)
         summary["workspaces"][ws] = counts
