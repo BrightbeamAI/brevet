@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://brightbeam.ai/schemas/brevet/recall_notice.schema.json",
   "title": "RecallNotice",
-  "description": "The un-learning primitive. A recall withdraws one capability, flags every release whose lockfile contains it, and records the action those releases should take (quarantine, rollback or re_review); a rollback itself is a separate signed release.",
+  "description": "The withdrawal of one capability. It flags every release whose lock contains the capability and records what those releases should do (quarantine, rollback or re_review). A rollback is a signed release of its own. The notice is the body of a brevet.recall envelope.",
   "type": "object",
   "required": ["recall_id", "capability_id", "reason", "severity", "issued_by", "action"],
   "properties": {
@@ -13,7 +13,7 @@
     "reason_class": {
       "type": "string",
       "enum": ["incorrect", "unsafe", "consent_withdrawn", "superseded", "stale", "compliance", "duplicate", "other"],
-      "description": "Why the capability is recalled. duplicate withdraws one byte-identical copy and leaves the content to the copy that stays; every other reason withdraws the content wherever it appears."
+      "description": "Why the capability is recalled. With duplicate, one copy of some content is withdrawn and the content stays in the copy that remains. Every other reason withdraws the content wherever it appears."
     },
     "severity": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
     "issued_by": { "type": "string" },
@@ -33,6 +33,6 @@
     },
     "control_refs": { "type": "array", "items": { "type": "string" }, "description": "Reserved for references to the actions that carried the recall out." },
     "completed_at": { "type": ["string", "null"], "format": "date-time" },
-    "approval": { "type": ["object", "null"], "description": "Approver signatures over the exact recall, present once the workspace requires signed approvals." }
+    "approval": { "type": ["object", "null"], "description": "The approvers' signatures over this recall, present where the workspace requires signed approvals." }
   }
 }

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://brightbeam.ai/schemas/brevet/release_record.schema.json",
   "title": "ReleaseRecord",
-  "description": "One transition in an agent's harness lineage h0, h1, ... Every release is a bounded, evidenced, reversible edit, never a silent rewrite.",
+  "description": "One step in the lineage of an agent: which version it moved from and to, what the new version contains, the evidence behind it and who approved it. It is the body of a brevet.release envelope.",
   "type": "object",
   "required": ["agent", "from_version", "to_version", "channel", "approved_by"],
   "properties": {
@@ -37,11 +37,12 @@
     "approved_by": { "type": "string" },
     "approved_at": { "type": "string", "format": "date-time" },
     "decision_ref": { "type": ["string", "null"], "description": "Reserved for a reference to an external approval record." },
-    "rollback_to": { "type": ["string", "null"], "description": "Version restored if this release is rolled back." },
+    "rollback_to": { "type": ["string", "null"], "description": "The version before this one, to return to if this release is rolled back." },
     "rationale": { "type": ["string", "null"] },
     "signer_public_key": { "type": "string", "description": "Hex Ed25519 public key that signed this release, recorded on the evidence chain." },
-    "approval": { "type": ["object", "null"], "description": "Approver signatures over the exact release, present once the workspace requires signed approvals." },
+    "approval": { "type": ["object", "null"], "description": "The approvers' signatures over this release, present where the workspace requires signed approvals." },
     "restores": { "type": ["string", "null"], "description": "Set on a rollback: the earlier release whose manifest, harness and capabilities this release restores." },
-    "set_aside": { "type": ["array", "null"], "items": { "type": "string" }, "description": "Set on a rollback: harness files added since the restored release, moved aside in the workspace (never deleted)." }
+    "set_aside": { "type": ["array", "null"], "items": { "type": "string" }, "description": "Set on a rollback: harness files added since the restored release, which were moved aside in the workspace." },
+    "renamed_from": { "type": ["string", "null"], "description": "The name the agent had until this release, where the release gave it a new one. The releases under the earlier name stay part of its lineage." }
   }
 }

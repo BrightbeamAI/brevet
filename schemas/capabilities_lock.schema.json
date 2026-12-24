@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://brightbeam.ai/schemas/brevet/capabilities_lock.schema.json",
   "title": "CapabilitiesLock",
-  "description": "capabilities.lock: the bill of materials for one agent release. Answers 'what does this agent know, where did each piece come from, who approved it, and what harness does it run with' in one file. Only advisory- and controlled-layer capabilities may appear; evidence-layer material can never be locked into a release.",
+  "description": "capabilities.lock: the bill of materials of one release. It lists the capabilities the release contains, with the hash of each one's content and who approved it, and the components of the harness it runs with. Only capabilities of the Advisory and Controlled layers may appear.",
   "type": "object",
   "required": ["agent", "agent_version", "resolved"],
   "properties": {
@@ -20,10 +20,10 @@
           "kind": { "type": "string" },
           "content_hash": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
           "authority_layer": { "type": "string", "enum": ["advisory", "controlled"] },
-          "conditions_digest": { "type": ["string", "null"], "description": "Hash of the applicability conditions at lock time; a rule whose conditions change after release is not served." },
+          "conditions_digest": { "type": ["string", "null"], "description": "Hash of the applicability conditions the capability was released under. It is served under those conditions only." },
           "approved_by": { "type": "string" },
           "approved_at": { "type": "string", "format": "date-time" },
-          "promotion_ref": { "type": ["string", "null"], "description": "Reserved for a reference to the promotion decision; releases match each entry to its promotion on the evidence chain." },
+          "promotion_ref": { "type": ["string", "null"], "description": "Id of the envelope that records the promotion on the evidence chain. Locks written before 0.5.0 leave it empty." },
           "evidence_refs": { "type": "array", "items": { "type": "string" } },
           "revocation_status": { "type": "string", "default": "active" }
         }
@@ -31,7 +31,7 @@
     },
     "harness": {
       "type": "array",
-      "description": "The harness bill of materials: one digest per file, live-agent component and library version, never content.",
+      "description": "The harness the release runs with: one digest for each file, component of the agent and library version. The content itself is not here.",
       "items": {
         "type": "object",
         "required": ["component_id", "kind", "digest"],
@@ -39,14 +39,15 @@
           "component_id": { "type": "string", "description": "e.g. file:prompts/system.md, agent:tool:search, env:langgraph" },
           "kind": { "type": "string", "enum": ["file", "agent", "env"] },
           "digest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
-          "detail": { "type": "string", "description": "A short label, such as a library version or a tool name." }
+          "detail": { "type": "string", "description": "A short label, such as a library version or a tool name." },
+          "scheme": { "type": "integer", "enum": [1, 2], "default": 1, "description": "How the component was described before it was hashed: 1 as 0.4.0 did, 2 since 0.5.0. A running agent is described the way its release was." }
         }
       }
     },
     "harness_sources": {
       "type": "array",
       "items": { "type": "string", "enum": ["files", "agent", "env"] },
-      "description": "Which parts of the harness this release inventoried; drift is checked against these only."
+      "description": "Which parts of the harness this release listed. Only these are checked for drift."
     }
   }
 }

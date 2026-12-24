@@ -27,14 +27,14 @@
       "environmentVariables": [
         {
           "name": "BREVET_HOME",
-          "description": "The Brevet workspace to serve: a folder holding agent.yaml and .brevet/. It is created on first use; run 'brevet init' there to write a starter manifest.",
+          "description": "The folder that holds agent.yaml and .brevet/. Create both with 'brevet init --directory <folder> --owner human:<email>'.",
           "format": "filepath",
           "isRequired": true,
           "placeholder": "/path/to/workspace"
         },
         {
           "name": "BREVET_AUTO_CAPTURE",
-          "description": "Set to true to have sessions record corrections without being asked. Leave unset to record only on request.",
+          "description": "Set to true to have sessions record corrections without being asked. Unset, they record only on request.",
           "format": "boolean",
           "isRequired": false,
           "default": "false"

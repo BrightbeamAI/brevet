@@ -27,7 +27,7 @@ classifiers = [
 ]
 dependencies = [
   "pydantic>=2.5",
-  "typer>=0.9",
+  "typer>=0.15.4",
   "PyYAML>=6.0",
   "cryptography>=41.0",
   # The MCP SDK is a core dependency so `uvx brevet mcp` works with nothing
@@ -36,14 +36,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# The official CHAP Python coordinator, from PyPI.
-chap = ["chap-coordinator>=0.2.8"]
+# The official CHAP Python coordinator, from PyPI, with signed calls.
+chap = ["chap-coordinator[crypto]>=0.3.6"]
 # Kept so that "brevet[mcp]" still installs; the SDK is now a core dependency.
 mcp = ["mcp>=1.10,<3"]
 # Passphrase-protected SSH keys as approver keys (brevet approver add --ssh-key).
 ssh = ["bcrypt>=4"]
 dev = ["pytest>=7", "ruff>=0.16,<0.17", "jsonschema>=4", "mcp>=1.10,<3",
-       "chap-coordinator>=0.2.8", "bcrypt>=4", "build>=1", "twine>=5"]
+       "chap-coordinator[crypto]>=0.3.6", "bcrypt>=4", "build>=1", "twine>=5"]
 
 [project.scripts]
 brevet = "brevet.cli:main"

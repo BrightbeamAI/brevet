@@ -4,9 +4,19 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new commit on a branch replaces the run in progress there.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
+    name: Python ${{ matrix.python-version }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -21,7 +31,26 @@ jobs:
         run: pip install -e ".[dev]"
       - name: Lint
         run: ruff check .
+      # The suite also checks the documents: links, dashes, and that every
+      # command, tool, setting and envelope kind they name exists.
       - name: Test
         run: pytest
       - name: Demo (offline end-to-end)
         run: brevet demo
+
+  oldest:
+    name: Oldest supported dependencies
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.10"
+      # Brevet reads and writes CHAP logs of every release, and works with both
+      # generations of the MCP SDK. The job above has the newest of each.
+      - name: Install
+        run: |
+          pip install -e ".[dev]"
+          pip install chap-coordinator==0.2.8 mcp==1.10.0 pydantic==2.11.7 typer==0.15.4
+      - name: Test
+        run: pytest

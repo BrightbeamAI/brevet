@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://brightbeam.ai/schemas/brevet/capability_object.schema.json",
   "title": "CapabilityObject",
-  "description": "The unit of learned capability. Generalises the Metis tacit-fragment tuple <content, provenance, conditions, confidence, authority, validation-state> to every kind of thing an agent can learn: prompt rules, loop policies, tool bindings, skills, eval cases, escalation rules, and references to governed memory fragments. A capability object never influences agent behaviour outside its authority layer, and never enters a signed release except through a recorded promotion decision.",
+  "description": "One thing an agent has learned. It extends the tuple Metis uses for tacit fragments (content, provenance, conditions, confidence, authority, validation state) to every kind of capability: prompt rules, loop policies, tool bindings, skills, eval cases, escalation rules and references to memory fragments. It enters a signed release only through a recorded promotion.",
   "type": "object",
   "required": ["capability_id", "title", "kind", "content", "content_hash"],
   "properties": {
@@ -20,7 +20,7 @@
     "content_hash": {
       "type": "string",
       "pattern": "^sha256:[a-f0-9]{64}$",
-      "description": "sha256 of the content's UTF-8 bytes, written sha256:<hex>. This is the identity that appears in capabilities.lock and in recall notices."
+      "description": "SHA-256 of the content's UTF-8 bytes, written sha256:<hex>. capabilities.lock and recall notices identify the content by it."
     },
     "payload_schema": {
       "type": ["string", "null"],
@@ -28,7 +28,7 @@
     },
     "fragment_ref": {
       "type": ["string", "null"],
-      "description": "For kind=memory_fragment only: the Metis fragment_id this object binds into the agent. Metis remains the system of record; Brevet records the binding, its conditions, and its release lineage."
+      "description": "For kind=memory_fragment only: the Metis fragment_id this object binds into the agent. Metis stays the system of record for the fragment. Brevet records the binding, its conditions and the releases that ship it."
     },
     "source_pathway": { "$ref": "#/$defs/SourcePathway", "default": "endogenous" },
     "provenance": { "$ref": "#/$defs/Provenance" },
@@ -45,7 +45,7 @@
     "lineage": {
       "type": "array",
       "items": { "type": "string" },
-      "description": "Ordered refs to the capability's history, such as the decisions that changed it (promote:<who>, recall:<who>) and the candidates it superseded."
+      "description": "The capability's history in order, such as dawn:promote:<who>, superseded_by:<capability_id> and recall:<who>."
     },
     "supersedes": {
       "type": "array",
@@ -81,13 +81,13 @@
         "escalation_rule",
         "memory_fragment"
       ],
-      "description": "prompt_rule: an instruction added to the prompt architecture. loop_policy: a control-flow policy (loop type, budgets, verification steps) selected by conditions. tool_binding: a tool made available under the read/act contract. skill: a reusable executable routine. eval_case: a regression/rubric test, typically compiled from an override. escalation_rule: a condition under which the agent must hand off to a human. memory_fragment: a binding of a Metis-governed tacit fragment into this agent."
+      "description": "prompt_rule: an instruction the agent receives with its task. loop_policy: how the agent's loop runs (its type, budgets and checks). tool_binding: a tool made available under the read/act contract. skill: a reusable routine. eval_case: a test, compiled from an override. escalation_rule: when the agent must hand the work to a person. memory_fragment: a tacit fragment governed by Metis, bound into this agent."
     },
     "SourcePathway": { "type": "string", "enum": ["exogenous", "endogenous"] },
     "AuthorityLayer": {
       "type": "string",
       "enum": ["evidence", "advisory", "controlled"],
-      "description": "evidence: may not influence behaviour or enter a release; exists for review. advisory: may enter a release; may shape suggest-class behaviour. controlled: may shape act-class behaviour; promotion requires change-control metadata and a Mission Group decision."
+      "description": "evidence: kept for review, with no influence on the agent and no place in a release. advisory: may enter a release and inform what the agent drafts. controlled: may enter a release and drive actions, after a decision by a mission group."
     },
     "ValidationState": {
       "type": "string",
@@ -123,7 +123,7 @@
     },
     "ApplicabilityContext": {
       "type": "object",
-      "description": "Conditions are evaluated computationally BEFORE any similarity ranking (conditions-first retrieval). A capability whose conditions do not match is not weakened; it is withheld.",
+      "description": "Where the capability applies. Conditions are evaluated before any similarity ranking, and a capability whose conditions do not match is withheld.",
       "properties": {
         "task_family": { "type": ["string", "null"], "description": "Scope: judged where the runtime states the task family." },
         "domain": { "type": ["string", "null"], "description": "Scope: judged where the runtime states the domain." },
@@ -135,8 +135,8 @@
         "environment": { "type": ["string", "null"], "description": "Restriction: holds only where the runtime establishes this environment." },
         "trigger_context": { "type": ["string", "null"], "description": "Holds only where this text appears in the task's own text (ignoring case)." },
         "exclusion_conditions": { "type": "array", "items": { "type": "string" }, "description": "Any of these found in the task's own text (ignoring case) vetoes the capability." },
-        "valid_from": { "type": ["string", "null"], "format": "date-time" },
-        "valid_until": { "type": ["string", "null"], "format": "date-time" }
+        "valid_from": { "type": ["string", "null"], "description": "A date (2026-12-31) or a time with its offset (2026-12-31T17:00:00Z). A bound that cannot be read is refused at dawn." },
+        "valid_until": { "type": ["string", "null"], "description": "As valid_from. A date covers that whole day." }
       }
     },
     "CapabilityEvidence": {

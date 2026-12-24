@@ -2,22 +2,22 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://brightbeam.ai/schemas/brevet/agent_manifest.schema.json",
   "title": "AgentManifest",
-  "description": "agent.yaml: the harness as data, in five layers. A manifest is content-hashed and signed at each release; outside the shadow channel the runtime refuses a manifest whose signature does not verify. Every version transition is a signed release recorded on Brevet's evidence chain (CHAP-compatible, and mirrored to a CHAP coordinator when the evidence ledger names one).",
+  "description": "agent.yaml: what the agent is and how Brevet governs it, in five layers. Each release signs the manifest and records it on the evidence chain. Outside the shadow channel a wrapped agent runs only the manifest of its latest release.",
   "type": "object",
-  "required": ["agent", "version", "identity_policy", "prompt_architecture", "cognitive_core", "bindings", "runtime_safety"],
+  "required": ["agent"],
+  "patternProperties": { "^x-": { "description": "The owner's own notes. Brevet keeps them and does not read them." } },
   "properties": {
-    "agent": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
-    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "agent": { "type": "string", "minLength": 1, "description": "The agent's name, such as deviation_triage. Its releases are recorded under it." },
+    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$", "default": "0.1.0", "description": "The version of the latest release, which a release writes." },
     "description": { "type": "string" },
 
     "identity_policy": {
       "type": "object",
-      "description": "Layer 1, identity and policy: who the agent is and its versioned may/may-not policy.",
-      "required": ["agent_id", "owner"],
+      "description": "Layer 1, identity and policy: who the agent is, who answers for it, and what it may and may not do.",
       "properties": {
         "agent_id": { "type": "string" },
-        "owner": { "type": "string", "description": "Accountable human owner." },
-        "mission_group": { "type": ["string", "null"], "description": "The body holding promotion authority for this agent." },
+        "owner": { "type": "string", "description": "The person who answers for the agent, written human:<email>. The dream cycle may learn from their corrections." },
+        "mission_group": { "type": ["string", "array", "null"], "items": { "type": "string" }, "description": "The mission group (or groups) that may promote a capability to the Controlled layer. Unset, any mission group may." },
         "may": { "type": "array", "items": { "type": "string" } },
         "may_not": { "type": "array", "items": { "type": "string" } },
         "policy_refs": { "type": "array", "items": { "type": "string" } }
@@ -26,7 +26,7 @@
 
     "prompt_architecture": {
       "type": "object",
-      "description": "Layer 2, prompt architecture: system/role prompts, context-injection schema, structured output, refusal and escalation triggers. Prompt rules learned at runtime are NOT edited here; they are advisory/controlled capability objects referenced through capabilities.lock.",
+      "description": "Layer 2, prompt architecture: system and role prompts, the context the agent receives, its output format and what it refuses. Rules the agent learned are not written here. They are capabilities, listed in capabilities.lock.",
       "properties": {
         "system_prompt": { "type": ["string", "null"] },
         "system_prompt_ref": { "type": ["string", "null"] },
@@ -38,16 +38,14 @@
 
     "cognitive_core": {
       "type": "object",
-      "description": "Layer 3, cognitive core: the model, right-sized, local-first.",
-      "required": ["model_policy"],
+      "description": "Layer 3, cognitive core: which models the agent may use.",
       "properties": {
         "model_policy": {
           "type": "object",
-          "required": ["local_default"],
           "properties": {
             "local_default": { "type": "string", "examples": ["ollama:gemma4:12b", "ollama:gemma4:31b"] },
             "allowed_remote": { "type": "array", "items": { "type": "string" }, "examples": [["claude", "gpt"]] },
-            "routing_rules": { "type": "array", "items": { "type": "object" }, "description": "Route to the cheapest competent core; remote models by deliberate rule, never by default." }
+            "routing_rules": { "type": "array", "items": { "type": "object" }, "description": "Rules for choosing between the models." }
           }
         }
       }
@@ -55,15 +53,15 @@
 
     "bindings": {
       "type": "object",
-      "description": "Layer 4, bindings: the tools, data and memory the agent may reach, under the read/act contract. Every act-class call is gated; refusals and act-class calls are recorded.",
+      "description": "Layer 4, bindings: the tools, data and memory the agent may reach, and the files that shape it.",
       "properties": {
         "tools": {
           "type": "object",
-          "description": "The read/act contract the tool broker enforces. Names may be patterns (mcp__github__*); a name matching several tiers takes the strictest. Declaring any tool switches the broker on, and an undeclared tool is then refused.",
+          "description": "The read/act contract, which the tool broker enforces. A name may be a pattern (mcp__github__*), and a tool that matches several tiers takes the strictest. Declaring any tool switches the broker on, and a tool that is not declared is then refused. Refusals and calls to act and controlled_act tools are recorded.",
           "properties": {
             "read": { "type": "array", "items": { "type": "string" }, "description": "Always allowed." },
             "suggest": { "type": "array", "items": { "type": "string" }, "description": "Always allowed; a person decides on what they draft." },
-            "act": { "type": "array", "items": { "type": "string" }, "description": "Allowed on the trial and production channels, never in shadow." },
+            "act": { "type": "array", "items": { "type": "string" }, "description": "Allowed on the trial and production channels of a released manifest." },
             "controlled_act": { "type": "array", "items": { "type": "string" }, "description": "Allowed only in production, with a person's grant for each call." }
           }
         },
@@ -83,7 +81,7 @@
             }
           }
         },
-        "capabilities_lock": { "type": "string", "default": "capabilities.lock", "description": "Path to the lockfile enumerating every learned capability bound into this release." },
+        "capabilities_lock": { "type": "string", "default": "capabilities.lock", "description": "The lock, which each release writes beside the manifest." },
         "harness_files": {
           "type": ["array", "string"],
           "items": { "type": "string" },
@@ -95,31 +93,28 @@
 
     "runtime_safety": {
       "type": "object",
-      "description": "Layer 5, runtime safety: loop, budgets, escalation, evidence, evals and serving.",
-      "required": ["loop", "evidence"],
+      "description": "Layer 5, runtime safety: the loop and its budgets, evidence, evals, the dream cycle, approvals and how rules are served.",
       "properties": {
         "loop": {
           "type": "object",
-          "required": ["policy"],
           "properties": {
-            "policy": { "type": "string", "description": "A loop_policy capability ref (e.g. cap_loop_pev@0.2) or a built-in: react | ooda | plan_execute_verify.", "examples": ["react", "ooda", "plan_execute_verify", "cap_1a2b3c4d"] },
-            "max_iterations": { "type": "integer", "minimum": 1, "default": 8 },
-            "budgets": { "type": "object", "properties": { "max_tool_errors": { "type": ["integer", "null"] }, "max_tool_calls": { "type": ["integer", "null"] }, "wall_clock_s": { "type": ["integer", "null"] } } }
+            "policy": { "type": "string", "description": "How the agent's loop runs, for the framework that runs it. Brevet records it.", "examples": ["react", "ooda", "plan_execute_verify", "cap_1a2b3c4d"] },
+            "max_iterations": { "type": "integer", "minimum": 1, "default": 8, "description": "For the framework that runs the agent. Brevet records it." },
+            "budgets": { "type": "object", "description": "Caps for each task, which the tool broker enforces.", "properties": { "max_tool_calls": { "type": ["integer", "null"], "minimum": 0 }, "max_tool_errors": { "type": ["integer", "null"], "minimum": 0 } } }
           }
         },
         "escalation_policy": { "type": ["string", "null"] },
         "evidence": {
           "type": "object",
-          "required": ["ledger"],
           "properties": {
-            "ledger": { "type": "string", "description": "The local hash-linked chain is always kept. file:<path>.jsonl names it; chap:<workspace> (embedded coordinator) or chap:<workspace>@<url> (served coordinator) also mirrors each envelope the workspace writes to CHAP (envelopes imported from CHAP are not sent back).", "examples": ["chap:wsp_deviation_cell_3", "file:./ledger.jsonl"] },
+            "ledger": { "type": "string", "description": "Where the evidence chain is. file:<path>.jsonl names the file, read from the workspace folder. chap:<workspace> or chap:<workspace>@<url> keeps the chain in ledger.jsonl and also mirrors each envelope to a CHAP coordinator, embedded or served. Give the mirror a CHAP workspace of its own.", "examples": ["chap:wsp_deviation_cell_3", "file:./ledger.jsonl"] },
             "profiles": { "type": "array", "items": { "type": "string" }, "default": ["core/1.0", "review/1.0", "brevet/1.0"] },
-            "capture_overrides": { "type": "boolean", "default": true },
-            "auto_capture": { "type": "boolean", "default": false, "description": "The workspace owner's standing consent for MCP sessions to record corrections without being asked." },
+            "capture_overrides": { "type": "boolean", "default": true, "description": "Set to false to record no corrections in this workspace." },
+            "auto_capture": { "type": "boolean", "default": false, "description": "The owner's consent for MCP sessions to record corrections without being asked." },
             "anchors": {
               "type": ["array", "string"],
               "items": { "type": "string" },
-              "description": "Where the evidence chain's head is anchored outside the workspace after every governing step: file:<path> or chap:<workspace>@<url>.",
+              "description": "Where the head of the evidence chain is written after every governing step, outside the workspace: file:<path> or chap:<workspace>@<url>.",
               "examples": [["file:/Volumes/audit/brevet-anchors.jsonl", "chap:wsp_audit@https://chap.example.org"]]
             }
           }
@@ -127,37 +122,40 @@
         "evals": {
           "type": "object",
           "properties": {
-            "regression_suite": { "type": ["string", "null"], "description": "Reserved. Eval cases are compiled from overrides by the dream cycle and kept as capabilities." },
-            "gate": { "type": "string", "enum": ["conservative"], "default": "conservative", "description": "conservative: delta_held_in >= 0 AND delta_held_out >= 0 AND max(deltas) > 0." },
-            "repeats": { "type": "integer", "minimum": 1, "default": 3, "description": "How many times each eval case runs; its pass rate is the share of repeats that passed." },
-            "allow_attested": { "type": "boolean", "default": false, "description": "Accept production releases whose deltas are attested by the approver rather than measured by eval runs." }
+            "regression_suite": { "type": ["string", "null"], "description": "Reserved. Eval cases are compiled from overrides and kept as capabilities." },
+            "gate": { "type": "string", "enum": ["conservative"], "default": "conservative", "description": "conservative: neither delta below 0, and at least one above it." },
+            "repeats": { "type": "integer", "minimum": 1, "default": 1, "description": "How many times each eval case runs. Its pass rate is the share of repeats that passed." },
+            "allow_attested": { "type": "boolean", "default": false, "description": "Accept a production release on deltas the approver attests, without eval runs." }
           }
         },
         "dream": {
           "type": "object",
-          "description": "The offline cycle. A working agent never changes itself; adaptation is proposed here and promoted only at the dawn gate.",
+          "description": "The offline cycle that proposes candidates from recurring overrides.",
           "properties": {
-            "enabled": { "type": "boolean", "default": true },
-            "schedule": { "type": ["string", "null"], "examples": ["02:00"] },
-            "consent_scope": { "type": "string", "enum": ["consented_sources_only", "all_recorded"], "default": "all_recorded", "description": "consented_sources_only: learn only from the owner and the identities under consented (with only the starter owner and nobody listed, every override counts); all_recorded: learn from every override. Withdrawn consent always excludes a participant." },
-            "consented": { "type": "array", "items": { "type": "string" }, "description": "Identities whose overrides the dream cycle may learn from, beside the owner." }
+            "enabled": { "type": "boolean", "default": true, "description": "Set to false to propose nothing." },
+            "eval_cases": { "type": "boolean", "default": true, "description": "Set to false to compile no eval cases, for an agent whose evals are not run here, such as a chat assistant." },
+            "schedule": { "type": ["string", "null"], "examples": ["02:00"], "description": "When your scheduler runs the cycle. Brevet records it and starts nothing by itself." },
+            "consent_scope": { "type": "string", "enum": ["consented_sources_only", "all_recorded"], "default": "all_recorded", "description": "consented_sources_only: learn from the owner and the identities under consented, and from nobody until one of them is named. all_recorded: learn from every override. A participant who withdrew consent is always left out." },
+            "consented": { "type": "array", "items": { "type": "string" }, "description": "Identities whose overrides the dream cycle may learn from, besides the owner." }
           }
         },
-        "serve_rules": { "type": "string", "enum": ["context", "prompt", "none"], "description": "How a wrapped agent receives its governed rules with each task: in the context dict, as a block before the task text, or not from Brevet. Unset: context for a function that takes a context argument, prompt for every other agent." },
+        "serve_rules": { "type": "string", "enum": ["context", "prompt", "none"], "description": "How a wrapped agent receives its governed rules with each task: in the context dict, as a block before the task text, or from you, with none. Unset, a function that takes a context argument gets them there and every other agent before the task text." },
         "approvals": {
           "type": "object",
-          "description": "Where approver keys are checked: an identity source the organisation already trusts.",
+          "description": "Where approver keys are checked: an identity source your organisation already trusts.",
           "properties": {
-            "allowed_signers": { "type": "string", "description": "Path to an OpenSSH allowed-signers file mapping each approver's email to their public keys." },
-            "github": { "type": "boolean", "description": "Each approver names their GitHub account; the key must be one GitHub publishes for it." }
+            "allowed_signers": { "type": "string", "description": "Path to an OpenSSH allowed-signers file, which lists the public keys of each approver's email. A relative path starts at the folder of agent.yaml." },
+            "github": { "type": "boolean", "description": "Each approver names their GitHub account, and the key must be one GitHub publishes for it." },
+            "github_org": { "type": "string", "description": "A GitHub organisation each approver must be a public member of." }
           }
         },
         "harness": {
           "type": "object",
-          "description": "What drift from the released harness does outside the shadow channel. Drift is always recorded once on the evidence chain.",
+          "description": "What a difference from the released harness (drift) does outside the shadow channel. Each new difference is recorded once on the evidence chain.",
           "properties": {
-            "on_drift": { "type": "string", "enum": ["block", "record"], "default": "block", "description": "For changed files and live-agent components." },
-            "env": { "type": "string", "enum": ["record", "block"], "default": "record", "description": "For library version changes." }
+            "on_drift": { "type": "string", "enum": ["block", "record"], "default": "block", "description": "For changed files and components of the running agent." },
+            "env": { "type": "string", "enum": ["record", "block"], "default": "record", "description": "For library versions." },
+            "ignore": { "type": ["array", "string"], "items": { "type": "string" }, "description": "Components to leave out of the check, by id or pattern, such as agent:state:request_id for a value that changes with every run." }
           }
         }
       }
@@ -167,13 +165,13 @@
       "type": "object",
       "properties": {
         "channel": { "type": "string", "enum": ["shadow", "trial", "production"], "default": "shadow" },
-        "lockfile_hash": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$", "description": "Digest of the release's capabilities.lock; part of the signed payload." }
+        "lockfile_hash": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$", "description": "Digest of the release's capabilities.lock, which the signature covers." }
       }
     },
 
     "signature": {
       "type": ["object", "null"],
-      "description": "Set by `brevet release`. Outside the shadow channel the runtime refuses a manifest whose signature does not verify.",
+      "description": "Written by a release.",
       "properties": {
         "content_hash": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
         "algorithm": { "type": "string", "const": "ed25519" },
