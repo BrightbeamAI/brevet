@@ -242,6 +242,7 @@ class CapabilityObject(BaseModel):
     revocation_status: RevocationStatus = RevocationStatus.active
     consent: dict[str, Any] | None = None
     lineage: list[str] = Field(default_factory=list)
+    supersedes: list[str] = Field(default_factory=list)  # promoted rules it replaces when promoted
     policy_refs: list[str] = Field(default_factory=list)
     use_constraints: list[str] = Field(default_factory=list)
     created_at: str = Field(default_factory=_now)
@@ -286,6 +287,7 @@ class OverrideRecord(BaseModel):
     rationale: str = ""
     tags: list[str] = Field(default_factory=list)
     task_family: str | None = None
+    chap_task_id: str | None = None   # the CHAP task that carries the same verdict, when known
     created_at: str = Field(default_factory=_now)
 
 

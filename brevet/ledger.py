@@ -25,7 +25,7 @@ declared by the ``brevet/1.0`` profile:
     brevet.consent         a participant withdrew consent
     brevet.gate            the conservative gate blocked a release
 
-Each envelope names the runtime that wrote it (``"runtime": "brevet/0.4.0"``).
+Each envelope names the runtime that wrote it (``"runtime": "brevet/0.5.0"``).
 
 Appends take a file lock and re-read the chain's last hash, so several
 processes (an MCP server, a scheduled ingest, the CLI) can share one chain.

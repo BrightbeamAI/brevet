@@ -1,11 +1,11 @@
 <!-- Generated from README.md by scripts/make_pypi_readme.py for PyPI. Edit README.md, then run the script. -->
 <p align="center">
-  <img src="https://raw.githubusercontent.com/BrightbeamAI/brevet/v0.4.0/docs/assets/brevet-banner.svg" alt="Brevet by Brightbeam Applied Research. Govern how your agents evolve. Change control for what AI agents learn." width="100%">
+  <img src="https://raw.githubusercontent.com/BrightbeamAI/brevet/v0.5.0/docs/assets/brevet-banner.svg" alt="Brevet by Brightbeam Applied Research. Govern how your agents evolve. Change control for what AI agents learn." width="100%">
 </p>
 
 <p align="center">
   <a href="https://brightbeam.works/brevet/"><b>Website</b></a> ·
-  <a href="https://github.com/BrightbeamAI/brevet/blob/v0.4.0/ABOUT.md"><b>Documentation</b></a> ·
+  <a href="https://github.com/BrightbeamAI/brevet/blob/v0.5.0/ABOUT.md"><b>Documentation</b></a> ·
   <a href="https://brightbeam.works/brevet/resources/brevet-change-control-preprint.pdf"><b>Paper</b></a> ·
   <a href="https://pypi.org/project/brevet/"><b>PyPI</b></a> ·
   <a href="https://github.com/BrightbeamAI/chap"><b>CHAP</b></a>
@@ -14,7 +14,7 @@
 <p align="center">
   <a href="https://pypi.org/project/brevet/"><img src="https://img.shields.io/pypi/v/brevet?color=EA4700" alt="PyPI version"></a>
   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.10%2B-1f6feb" alt="Python 3.10+"></a>
-  <a href="https://github.com/BrightbeamAI/brevet/blob/v0.4.0/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2ea043" alt="License: Apache-2.0"></a>
+  <a href="https://github.com/BrightbeamAI/brevet/blob/v0.5.0/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2ea043" alt="License: Apache-2.0"></a>
   <a href="https://github.com/BrightbeamAI/chap"><img src="https://img.shields.io/badge/CHAP-compatible-282829" alt="CHAP-compatible"></a>
 </p>
 
@@ -44,7 +44,7 @@ step is recorded on a hash-linked **evidence chain**.
 > the runtime only ever executes signed versions.
 
 <p align="center">
-    <img src="https://raw.githubusercontent.com/BrightbeamAI/brevet/v0.4.0/docs/assets/how-it-works-light.svg" alt="The governed evolution loop: the agent works under one signed harness; an expert's correction is recorded as an override; the dream cycle turns recurring overrides into candidate capabilities with no authority; at the dawn gate a named human or mission group promotes, holds or rejects each candidate; evals replay the overrides and the conservative gate must pass; promoted capabilities ship in a signed release listed in capabilities.lock. A capability that proves wrong is recalled and every release that shipped it is flagged." width="900">
+    <img src="https://raw.githubusercontent.com/BrightbeamAI/brevet/v0.5.0/docs/assets/how-it-works-light.svg" alt="The governed evolution loop: the agent works under one signed harness; an expert's correction is recorded as an override; the dream cycle turns recurring overrides into candidate capabilities with no authority; at the dawn gate a named human or mission group promotes, holds or rejects each candidate; evals replay the overrides and the conservative gate must pass; promoted capabilities ship in a signed release listed in capabilities.lock. A capability that proves wrong is recalled and every release that shipped it is flagged." width="900">
 </p>
 
 ## Three questions Brevet answers
@@ -67,7 +67,7 @@ vibration to a faulty sensor, so the mission group recalls the rule and Brevet
 flags release 0.2.0.
 
 <p align="center">
-    <img src="https://raw.githubusercontent.com/BrightbeamAI/brevet/v0.4.0/docs/assets/example-light.svg" alt="The example as a timeline: over three weeks the reviewer records four overrides; that night the dream cycle proposes a candidate rule at the Evidence layer; next morning at dawn the mission group promotes it and release 0.2.0 ships signed; months later the rule is recalled and release 0.2.0 is flagged." width="860">
+    <img src="https://raw.githubusercontent.com/BrightbeamAI/brevet/v0.5.0/docs/assets/example-light.svg" alt="The example as a timeline: over three weeks the reviewer records four overrides; that night the dream cycle proposes a candidate rule at the Evidence layer; next morning at dawn the mission group promotes it and release 0.2.0 ships signed; months later the rule is recalled and release 0.2.0 is flagged." width="860">
 </p>
 
 <details>
@@ -115,8 +115,8 @@ agent.recall(rule.capability_id, reason="The vibration came from a faulty sensor
 agent.verify()
 ```
 
-The full script is [examples/pump_vibration.py](https://github.com/BrightbeamAI/brevet/blob/v0.4.0/examples/pump_vibration.py), and
-[ABOUT.md](https://github.com/BrightbeamAI/brevet/blob/v0.4.0/ABOUT.md#the-worked-example) shows what it prints.
+The full script is [examples/pump_vibration.py](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/examples/pump_vibration.py), and
+[ABOUT.md](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/ABOUT.md#the-worked-example) shows what it prints.
 
 </details>
 
@@ -142,8 +142,8 @@ framework keeps running the agent; Brevet serves it its governed rules with
 each task and, wherever the framework exposes its tools, checks each tool call
 against the tiers its release declares. `uvx brevet mcp` offers capture,
 review, release and recall to any MCP client
-([ABOUT.md](https://github.com/BrightbeamAI/brevet/blob/v0.4.0/ABOUT.md#the-mcp-server) shows the setup), and
-[examples/claude-cowork](https://github.com/BrightbeamAI/brevet/blob/v0.4.0/examples/claude-cowork) uses it to govern what Claude
+([ABOUT.md](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/ABOUT.md#the-mcp-server) shows the setup), and
+[examples/claude-cowork](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/examples/claude-cowork) uses it to govern what Claude
 itself learns.
 
 ## Built for production
@@ -155,26 +155,26 @@ is withheld from running agents, which confirm it on the record. A tool broker
 checks the agent's tool calls against the tiers the manifest grants, and the
 evidence chain is anchored outside the workspace, so even a rewritten chain is
 caught. ABOUT.md shows how to switch each one on: see
-[Signed approvals](https://github.com/BrightbeamAI/brevet/blob/v0.4.0/ABOUT.md#signed-approvals) and
-[Running in production](https://github.com/BrightbeamAI/brevet/blob/v0.4.0/ABOUT.md#running-in-production).
+[Signed approvals](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/ABOUT.md#signed-approvals) and
+[Running in production](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/ABOUT.md#running-in-production).
 
 ## Learn more
 
-- **[ABOUT.md](https://github.com/BrightbeamAI/brevet/blob/v0.4.0/ABOUT.md)**: the seven stages, the authority ladder, supported
+- **[ABOUT.md](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/ABOUT.md)**: the seven stages, the authority ladder, supported
   frameworks, the MCP server and commands, how Brevet fits with CHAP and Metis,
   and how the repository is organised.
-- **[GLOSSARY.md](https://github.com/BrightbeamAI/brevet/blob/v0.4.0/GLOSSARY.md)**: every term, with its plain meaning first.
-- **[SPEC.md](https://github.com/BrightbeamAI/brevet/blob/v0.4.0/SPEC.md)**: the rules any implementation must follow.
-- **[BENCHMARK.md](https://github.com/BrightbeamAI/brevet/blob/v0.4.0/BENCHMARK.md)**: the governed-adaptation benchmark;
+- **[GLOSSARY.md](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/GLOSSARY.md)**: every term, with its plain meaning first.
+- **[SPEC.md](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/SPEC.md)**: the rules any implementation must follow.
+- **[BENCHMARK.md](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/BENCHMARK.md)**: the governed-adaptation benchmark;
   `brevet benchmark` scores a workspace on its four axes.
 
 ## Citation
 
-If you use Brevet in research, please cite it as [CITATION.cff](https://github.com/BrightbeamAI/brevet/blob/v0.4.0/CITATION.cff)
+If you use Brevet in research, please cite it as [CITATION.cff](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/CITATION.cff)
 describes. The accompanying paper is *Brevet: Change Control for What
 Self-Evolving AI Agents Learn* (Shahid, Suttie and Black, 2026).
 
 ## License
 
-Apache-2.0. See [LICENSE](https://github.com/BrightbeamAI/brevet/blob/v0.4.0/LICENSE). Brevet is a
+Apache-2.0. See [LICENSE](https://github.com/BrightbeamAI/brevet/blob/v0.5.0/LICENSE). Brevet is a
 [Brightbeam](https://github.com/BrightbeamAI) project.

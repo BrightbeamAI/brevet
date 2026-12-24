@@ -949,6 +949,11 @@ def _approval(req: dict[str, Any]) -> dict[str, Any]:
             "signatures": req["signatures"]}
 
 
+def describe_request(workdir: str | Path, request: dict[str, Any]) -> str:
+    """What a pending request asks an approver to sign, in plain text."""
+    return str(request.get("summary") or "")
+
+
 def request_register_add(workdir: str | Path, key: ApproverKey,
                          groups: list[str] | None = None,
                          github: str | None = None,

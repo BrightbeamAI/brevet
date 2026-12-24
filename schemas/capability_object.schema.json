@@ -47,6 +47,11 @@
       "items": { "type": "string" },
       "description": "Ordered refs to the capability's history, such as the decisions that changed it (promote:<who>, recall:<who>) and the candidates it superseded."
     },
+    "supersedes": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "The promoted capabilities this one replaces when it is promoted, such as the rule mined from an earlier, smaller group of the same overrides."
+    },
     "policy_refs": { "type": "array", "items": { "type": "string" } },
     "use_constraints": { "type": "array", "items": { "type": "string" } },
     "created_at": { "type": "string", "format": "date-time" },
