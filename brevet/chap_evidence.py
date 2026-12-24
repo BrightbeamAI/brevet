@@ -1,237 +1,144 @@
-"""Native CHAP evidence source (inbound).
+"""Importing CHAP reviews as evidence.
 
-``chap_bridge`` mirrors brevet envelopes *out* to a CHAP workspace. This
-module is the other half: it ingests a CHAP audit chain and turns human
-verdicts into brevet evidence, so a deployment that already records
-reviews through CHAP (e.g. Claude Cowork with the chap-capture skill)
-feeds the dream/dawn pipeline with no separate ``brevet_record`` calls.
-CHAP is the capture surface; brevet stays the learning gate.
+A deployment that records its reviews in CHAP needs no second record in
+Brevet. ``ingest`` reads the audit log of a CHAP workspace
+(``brevet.chap_log``) and writes each person's decision to the evidence chain,
+in the form ``brevet_record`` uses, so the dream cycle mines both alike:
 
-Three source shapes, auto-detected from the ``source`` string:
+    decide.override  a brevet.override with CHAP's own diff, rationale, tags
+                     and intent_preserved
+    decide.reject    a brevet.override that reached a different decision
+                     (intent_preserved false), with the comment as rationale
+    decide.approve   a brevet.artefact accepted as it was
 
-- **JSONL sink** (path to ``audit-<workspace>.jsonl`` or a directory of
-  them): the files written by an ``on_audit`` listener, typically in a
-  synced folder. Checked structurally only: every line parses, sequence
-  numbers are contiguous, the entry at seq 0 points at the genesis hash and
-  every entry carries a prev-hash. Checking the hashes themselves needs a
-  coordinator.
-- **SQLite store** (path ending ``.db``): the coordinator's own
-  ``SqliteStore``. A real ``chap_coordinator.Coordinator`` is started on
-  the store and queried over ``audit.read`` (nothing here reimplements
-  CHAP), and ``--strict`` runs ``audit.verify_chain`` first.
-- **Served coordinator** (``http(s)://...``): the same JSON-RPC calls
-  POSTed remotely.
+Only a person's decision counts, since an override is an expert's judgement;
+one that an agent or a service made is counted in the summary and left out.
+Calls that CHAP refused are left out too, and so are the tasks that Brevet
+itself mirrors or anchors into the workspace.
 
-Mapping, per decided task (one brevet.task per CHAP task, exactly the
-shape ``brevet_record`` writes, so mining and recurrence are unchanged):
+Each decision is filed under the kind of its own task (``TaskOrigins``), also
+when tasks are finished in another order than they were created, and when a
+task was escalated or superseded into a new one.
 
-    decide.override  -> brevet.override, CHAP's own diff/rationale/tags/
-                        intent_preserved carried through verbatim
-    decide.reject    -> brevet.override with intent_preserved=False
-                        (a substituting judgment: the draft was discarded)
-    decide.approve   -> brevet.artefact marked accepted_verbatim
+An import can be repeated. A cursor remembers how far each log was read, and a
+decision that is on the evidence chain already is never written twice. A
+session may also record a correction itself with ``brevet_record`` and name the
+CHAP task it belongs to (``chap_task``), or put the id that ``brevet_record``
+returned into the CHAP task's input as ``brevet_task``. Either link makes the
+two records one judgement. Without a link, a correction recorded in-session
+with the same family, draft and final absorbs one CHAP decision, and one that
+looks alike (the same person, within half an hour, with a tag or a family in
+common) is imported and counted under ``possible_duplicates``.
 
-Ingestion is idempotent: a cursor file remembers the last seq consumed
-per (source, workspace). Re-running is safe and cheap. It is also
-path-idempotent: a correction already captured in-session through
-``brevet_record`` absorbs one matching CHAP verdict (same family, draft and
-final), so running both capture paths does not count one judgment twice.
-Identical corrections on different CHAP tasks are separate judgments and
-are all kept. Ingestion creates evidence only; it grants no authority.
+Importing creates evidence only; it grants no authority.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import urllib.error
-import urllib.request
 from collections import Counter
 from collections.abc import Mapping
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from brevet.chap_client import PARTICIPANT
+from brevet.chap_log import (
+    EMPTY,
+    FAILED,
+    MAKERS,
+    UNHASHED,
+    VERIFIED,
+    Log,
+    TaskOrigins,
+    accepted_call,
+    named_task,
+    read_logs,
+)
+from brevet.delta import MARKER_TAGS
 from brevet.ledger import Ledger
-from brevet.models import OverrideRecord, new_id
-from brevet.workdir import ensure_workdir
+from brevet.models import OverrideRecord
+from brevet.workdir import write_atomic
+from brevet.workspace import absolute, open_workspace
 
-GENESIS = "sha256:" + "0" * 64
-_DECIDE_METHODS = {"decide.override", "decide.approve", "decide.reject"}
 INGEST_TAG = "chap-ingest"
-#: The kind of task Brevet's own CHAP anchor target creates (brevet.anchor.CHAPTarget).
-ANCHOR_KIND = "brevet.anchor"
+_DECIDE_METHODS = {"decide.override", "decide.approve", "decide.reject"}
+_ALIKE_WITHIN = 30 * 60   # seconds between two records of what may be one judgement
 
 
-# ------------------------------------------------------------ sources
-
-def _iter_jsonl_file(path: Path) -> tuple[list[dict[str, Any]], int]:
-    """Entries sorted by seq, and the number of lines that did not parse
-    (a synced file can end in a half-written line)."""
-    entries, damaged = [], 0
-    with path.open(encoding="utf-8", errors="replace") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                damaged += 1
-                continue
-            if isinstance(entry, dict):
-                entries.append(entry)
-            else:
-                damaged += 1
-    return sorted(entries, key=lambda e: e.get("seq", 0)), damaged
-
-
-def _jsonl_sources(path: Path) -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
-    """Map workspace id -> audit entries for a file or directory of files,
-    plus the workspaces whose files had lines that did not parse.
-
-    A missing path yields nothing rather than raising: scheduled ingestion
-    runs before the sink exists, and "no evidence yet" is not an error."""
-    if path.is_dir():
-        files = sorted(path.glob("audit-*.jsonl"))
-    else:
-        files = [path] if path.is_file() else []
-    out: dict[str, list[dict[str, Any]]] = {}
-    damaged: set[str] = set()
-    for f in files:
-        entries, bad_lines = _iter_jsonl_file(f)
-        ws = (entries[0].get("envelope", {}).get("params", {}).get("workspace")
-              if entries else None) or f.stem.removeprefix("audit-")
-        if bad_lines:
-            damaged.add(ws)
-        if entries:
-            out.setdefault(ws, []).extend(entries)
-    for ws, entries_for_ws in out.items():
-        entries_for_ws.sort(key=lambda e: e.get("seq", 0))
-        unique, seen = [], set()
-        for entry in entries_for_ws:  # a sink appended to twice repeats entries
-            seq = entry.get("seq")
-            if seq in seen:
-                continue
-            seen.add(seq)
-            unique.append(entry)
-        out[ws] = unique
-    return out, damaged
-
-
-class _CoordinatorSource:
-    """audit.read / audit.verify_chain against a real coordinator,
-    embedded on a SQLite store or served over HTTP."""
-
-    def __init__(self, source: str):
-        self._post_url: str | None = None
-        self._coord = None
-        if source.startswith(("http://", "https://")):
-            self._post_url = source.rstrip("/")
-        else:
-            if not Path(source).is_file():
-                # Opening a missing path would create an empty store.
-                raise FileNotFoundError(f"no CHAP coordinator store at {source}")
-            from chap_coordinator import Coordinator, CoordinatorOptions
-            from chap_coordinator.storage.sqlite import SqliteStore
-            self._coord = Coordinator(
-                CoordinatorOptions(store=SqliteStore(source)))
-
-    def _dispatch(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        call = {"jsonrpc": "2.0", "id": new_id("rpc"),
-                "method": method, "params": params}
-        if self._coord is not None:
-            return self._coord.dispatch(call)
-        body = json.dumps(call).encode("utf-8")
-        req = urllib.request.Request(
-            self._post_url, data=body,
-            headers={"Content-Type": "application/json"}, method="POST")
-        try:
-            with urllib.request.urlopen(req, timeout=10.0) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, OSError,
-                json.JSONDecodeError) as exc:  # unreachable is a hard stop
-            return {"error": {"message": str(exc)}}
-
-    def entries(self, workspace: str) -> list[dict[str, Any]]:
-        resp = self._dispatch("audit.read", {"workspace": workspace})
-        if "error" in resp:
-            raise RuntimeError(f"audit.read failed: {resp['error'].get('message')}")
-        return sorted(resp["result"]["entries"], key=lambda e: e.get("seq", 0))
-
-    def verify(self, workspace: str) -> bool:
-        resp = self._dispatch("audit.verify_chain", {"workspace": workspace})
-        return "error" not in resp and bool(resp["result"].get("ok"))
-
-
-def _structural_ok(entries: list[dict[str, Any]]) -> bool:
-    """JSONL files carry each entry's prev_hash but not its own hash, so
-    without a coordinator we check shape, not cryptography: the entry at
-    seq 0 points at the genesis hash, sequence numbers are contiguous, and
-    every entry carries a prev-hash."""
-    if not entries:
-        return True
-    seqs = [e.get("seq") for e in entries]
-    if not all(isinstance(s, int) for s in seqs):
-        return False
-    if seqs != list(range(seqs[0], seqs[0] + len(seqs))):
-        return False
-    if seqs[0] == 0 and entries[0].get("prev_hash") != GENESIS:
-        return False
-    return all(str(e.get("prev_hash", "")).startswith("sha256:") for e in entries)
-
-
-# ------------------------------------------------------------ mapping
+# ------------------------------------------------------------ patches
 
 def _apply_patch(artefact: Any, diff: list[dict[str, Any]]) -> Any | None:
-    """Minimal RFC 6902 (add/replace/remove on object paths). CHAP overrides
-    in the wild patch small artefact objects; anything fancier keeps the
-    diff verbatim and returns None for the patched form."""
+    """The artefact after a CHAP override's JSON Patch (RFC 6902), or None when
+    the patch does not apply; the diff itself is always kept as CHAP holds it."""
     try:
         doc = json.loads(json.dumps(artefact))
         for op in diff:
-            kind, path = op.get("op"), op.get("path", "")
-            keys = [k.replace("~1", "/").replace("~0", "~")
-                    for k in path.lstrip("/").split("/") if k != ""]
-            if not keys or kind not in {"add", "replace", "remove"}:
-                return None
-            parent = doc
-            for k in keys[:-1]:
-                parent = parent[int(k)] if isinstance(parent, list) else parent[k]
-            last = keys[-1]
-            if kind == "remove":
-                del parent[int(last) if isinstance(parent, list) else last]
-            else:
-                if isinstance(parent, list):
-                    idx = len(parent) if last == "-" else int(last)
-                    if kind == "add":
-                        parent.insert(idx, op.get("value"))
-                    else:
-                        parent[idx] = op.get("value")
-                else:
-                    parent[last] = op.get("value")
+            doc = _patch_once(doc, op)
         return doc
     except (KeyError, IndexError, ValueError, TypeError):
         return None
 
 
+def _patch_once(doc: Any, op: dict[str, Any]) -> Any:
+    kind = op["op"]
+    if kind in ("move", "copy"):
+        value = _at(doc, op["from"])
+        if kind == "move":
+            doc = _patch_once(doc, {"op": "remove", "path": op["from"]})
+        return _patch_once(doc, {"op": "add", "path": op["path"],
+                                 "value": json.loads(json.dumps(value))})
+    if kind == "test":
+        if _at(doc, op["path"]) != op.get("value"):
+            raise ValueError("the patch tests for another value")
+        return doc
+    if kind not in ("add", "replace", "remove"):
+        raise ValueError(f"unknown patch operation {kind!r}")
+    keys = _keys(op["path"])
+    if not keys:
+        return None if kind == "remove" else op["value"]
+    parent = _at(doc, op["path"].rsplit("/", 1)[0])
+    last = keys[-1]
+    if isinstance(parent, list):
+        at = len(parent) if last == "-" and kind == "add" else int(last)
+        if kind == "add":
+            parent.insert(at, op["value"])
+        elif kind == "replace":
+            parent[at] = op["value"]
+        else:
+            del parent[at]
+    elif kind == "add":
+        parent[last] = op["value"]
+    elif kind == "replace":
+        parent[last]   # must be there
+        parent[last] = op["value"]
+    else:
+        del parent[last]
+    return doc
+
+
+def _keys(path: str) -> list[str]:
+    if path and not path.startswith("/"):
+        raise ValueError(f"not a JSON Pointer: {path!r}")
+    return [k.replace("~1", "/").replace("~0", "~") for k in path.split("/")[1:]]
+
+
+def _at(doc: Any, path: str) -> Any:
+    for key in _keys(path):
+        doc = doc[int(key)] if isinstance(doc, list) else doc[key]
+    return doc
+
+
+# ------------------------------------------------------------ in-session records
+
 def _canon(obj: Any) -> str:
     return json.dumps(obj, sort_keys=True, ensure_ascii=False, indent=2)
 
 
-class _TaskContext:
-    def __init__(self) -> None:
-        self.kind: str = "chap_task"
-        self.request: str = ""
-        self.artefact: Any = None
-        self.delegator: str = ""
-
-
 def _norm(value: Any) -> str:
-    """Comparable text for a draft or final.
-
-    CHAP carries artefacts as canonical JSON while in-session capture
-    stores plain text, so the same content differs by quoting alone.
-    """
+    """Comparable text for a draft or final: CHAP carries artefacts as JSON and
+    a session records plain text, so the same content differs by quoting."""
     if isinstance(value, str):
         try:
             decoded = json.loads(value)
@@ -241,161 +148,209 @@ def _norm(value: Any) -> str:
     return _canon(value).strip()
 
 
-def _fingerprint(family: str, draft: Any, final: Any) -> str:
-    """Identity of a captured correction, independent of capture path."""
-    return _canon([family or "", _norm(draft), _norm(final)])
-
-
 def _fingerprint_key(family: str, draft: Any, final: Any) -> str:
-    """Short, stable key for a captured correction."""
-    return hashlib.sha256(
-        _fingerprint(family, draft, final).encode("utf-8")).hexdigest()[:32]
+    """Identity of a captured correction, whatever path it took."""
+    text = _canon([family or "", _norm(draft), _norm(final)])
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:32]
 
 
-_MATCHED_KEY = "__matched__"
+class _InSession:
+    """Corrections a session recorded itself, against which CHAP's are checked."""
 
-
-def _in_session_fingerprints(ledger: Ledger) -> Counter[str]:
-    """Corrections recorded in-session (not imported from CHAP), counted.
-
-    A deployment may run both capture paths (``brevet_record`` in-session
-    and CHAP ingestion). Each in-session correction absorbs one CHAP verdict
-    with the same family, draft and final, so one judgment counts once,
-    while identical corrections on different CHAP tasks all still count:
-    dropping them would hide real recurrence."""
-    seen: Counter[str] = Counter()
-    for env in ledger.read("brevet.override"):
-        body = env.get("body", {})
-        from_chap = (str(body.get("trace_ref") or "").startswith("chap:")
-                     or INGEST_TAG in (body.get("tags") or []))
-        if not from_chap:
-            seen[_fingerprint_key(body.get("task_family", ""),
-                                  body.get("draft"), body.get("final"))] += 1
-    return seen
-
-
-def _ingest_workspace(
-    ledger: Ledger,
-    workspace: str,
-    entries: list[dict[str, Any]],
-    after_seq: int,
-    family_map: dict[str, str] | None,
-    available: Counter[str] | None = None,
-    matched: Counter[str] | None = None,
-    imported: set[tuple[str, int]] | None = None,
-    create_ids: Mapping[int, str] | None = None,
-) -> dict[str, int]:
-    tasks: dict[str, _TaskContext] = {}
-    pending: list[_TaskContext] = []
-    available = available if available is not None else Counter()
-    matched = matched if matched is not None else Counter()
-    counts = {"overrides": 0, "approvals": 0, "rejections": 0,
-              "duplicates_skipped": 0}
-
-    for entry in entries:
-        env = entry.get("envelope", {})
-        method, params = env.get("method"), env.get("params", {})
-        task_id = params.get("task_id") or ""
-        if method == "task.create":
-            if params.get("kind") == ANCHOR_KIND:
-                # Brevet's own anchor record (anchor.CHAPTarget), not work to
-                # learn from. It is never completed, so leaving it pending
-                # would bind the next task's verdicts to the wrong context.
-                continue
-            ctx = _TaskContext()
-            ctx.kind = params.get("kind", "chap_task")
-            ctx.request = str((params.get("input") or {}).get("request", ""))
-            ctx.delegator = params.get("from", "")
-            # task.create carries no task_id in its params; the id arrives in
-            # the response, which the audit log does not store. Bind exactly
-            # where the id is known: from the caller (``create_ids``, e.g. read
-            # from the coordinator's task list) or from the entry itself, for
-            # coordinators that record it. Otherwise bind the context to the
-            # first task-scoped call that follows (FIFO), which misfiles
-            # verdicts when tasks are completed out of order.
-            created = ((create_ids or {}).get(entry.get("seq"))
-                       or entry.get("task_id")
-                       or (entry.get("outcome") or {}).get("task_id"))
-            if created:
-                tasks.setdefault(str(created), ctx)
-            else:
-                pending.append(ctx)
-        elif method in {"task.complete", "review.request"} and task_id:
-            ctx = tasks.get(task_id)
-            if ctx is None:
-                ctx = pending.pop(0) if pending else _TaskContext()
-                tasks[task_id] = ctx
-            artefact = params.get("artefact") or params.get("output")
-            if artefact is not None:
-                ctx.artefact = artefact
-        elif method in _DECIDE_METHODS and entry.get("seq", 0) > after_seq:
-            if imported is not None and (workspace, entry.get("seq")) in imported:
-                # imported by an earlier run whose cursor was lost
-                counts["duplicates_skipped"] += 1
-                continue
-            ctx = tasks.get(task_id) or _TaskContext()
-            family = (family_map or {}).get(ctx.kind, ctx.kind)
-            who = params.get("from", "human:unknown")
-            draft = _canon(ctx.artefact) if ctx.artefact is not None else ""
-            trace_ref = f"chap:{workspace}#{entry.get('seq')}"
-            ov: OverrideRecord | None = None
-            if method == "decide.override":
-                patched = _apply_patch(ctx.artefact, params.get("diff") or []) \
-                    if ctx.artefact is not None else None
-                ov = OverrideRecord(
-                    task_id="", trace_ref=trace_ref, participant=who,
-                    intent_preserved=bool(params.get("intent_preserved", True)),
-                    diff=params.get("diff") or [],
-                    draft=draft, final=_canon(patched) if patched is not None else None,
-                    rationale=params.get("rationale", ""),
-                    tags=list(params.get("tags") or []) + [INGEST_TAG],
-                    task_family=family)
-            elif method == "decide.reject":  # the human reached a different decision
-                ov = OverrideRecord(
-                    task_id="", trace_ref=trace_ref, participant=who,
-                    intent_preserved=False, diff=[], draft=draft, final="",
-                    rationale=params.get("comment", ""),
-                    tags=list(params.get("tags") or []) + [INGEST_TAG, "rejected"],
-                    task_family=family)
-            if ov is not None:
-                key = _fingerprint_key(family, ov.draft, ov.final)
-                if available[key] > 0:
-                    # already captured in-session via brevet_record: one
-                    # judgment, one override, whatever the capture path
-                    available[key] -= 1
-                    matched[key] += 1
-                    counts["duplicates_skipped"] += 1
+    def __init__(self, ledger: Ledger, matched: Counter[str]):
+        self.fingerprints: Counter[str] = Counter()
+        self.linked: set[str] = set()          # CHAP tasks a session named
+        self.records: set[str] = set()         # its brevet.task envelopes
+        self.alike: list[tuple[str, float, set[str], str]] = []
+        for env in ledger.read():
+            body = env.get("body") or {}
+            if env.get("kind") == "brevet.task" and body.get("source") != "chap":
+                self.records.add(str(env.get("envelope_id")))
+                if body.get("chap_task_id"):
+                    self.linked.add(str(body["chap_task_id"]))
+            elif env.get("kind") == "brevet.override" and not _from_chap(body):
+                if body.get("chap_task_id"):
+                    self.linked.add(str(body["chap_task_id"]))
                     continue
-            provenance = {
-                "task": ctx.request or f"CHAP task {task_id}",
-                "task_family": family,
-                "agent": "agent:chap-ingest",
-                "agent_version": "n/a",
-                "channel": "chap",
-                "source": "chap",
-                "chap_workspace": workspace,
-                "chap_task_id": task_id,
-                "chap_seq": entry.get("seq"),
-                "decided_at": entry.get("arrived"),
-            }
-            bt_id = ledger.append("brevet.task", provenance)
-            ledger.append("brevet.artefact",
-                          {"task_id": bt_id, "output": draft,
-                           "trace_len": 0, "trace": []}, refs=[bt_id])
-            if ov is None:  # decide.approve
-                ledger.append("brevet.artefact",
-                              {"task_id": bt_id, "accepted_verbatim": True,
-                               "comment": params.get("comment", "")},
-                              refs=[bt_id])
-                counts["approvals"] += 1
-                continue
-            ov.task_id = bt_id
-            ledger.append("brevet.override", ov.model_dump(), refs=[bt_id])
-            counts["overrides" if method == "decide.override" else "rejections"] += 1
+                self.fingerprints[_fingerprint_key(body.get("task_family", ""),
+                                                   body.get("draft"), body.get("final"))] += 1
+                self.alike.append((str(body.get("participant") or "").casefold(),
+                                   _seconds(env.get("created_at")),
+                                   set(body.get("tags") or []) - MARKER_TAGS,
+                                   str(body.get("task_family") or "")))
+        self.fingerprints -= matched
+
+    def looks_like(self, who: str, when: Any, tags: list[str], family: str) -> bool:
+        at = _seconds(when)
+        return any(person == who.casefold() and abs(at - t) <= _ALIKE_WITHIN
+                   and (family == f or set(tags) - MARKER_TAGS & marks)
+                   for person, t, marks, f in self.alike)
+
+
+def _from_chap(body: dict[str, Any]) -> bool:
+    return (str(body.get("trace_ref") or "").startswith("chap:")
+            or INGEST_TAG in (body.get("tags") or []))
+
+
+def _seconds(when: Any) -> float:
+    try:
+        t = datetime.fromisoformat(str(when).replace("Z", "+00:00"))
+    except ValueError:
+        return float("-inf")
+    return (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).timestamp()
+
+
+# ------------------------------------------------------------ mapping
+
+class _Task:
+    """What the log says about one CHAP task."""
+
+    def __init__(self, kind: str = "chap_task", request: str = "", ours: bool = False,
+                 session: str = ""):
+        self.kind, self.request = kind, request
+        self.ours = ours          # a record Brevet mirrored or anchored
+        self.session = session    # the brevet.task a session linked it to
+        self.artefact: Any = None
+        self.certain = True
+
+
+COUNTS = ("overrides", "approvals", "rejections", "duplicates_skipped", "possible_duplicates",
+          "not_by_a_person", "uncertain")
+
+
+def _import_log(ledger: Ledger, log: Log, after_seq: int, *, session: _InSession,
+                matched: Counter[str], imported: set[tuple[Any, Any, Any]],
+                family_map: Mapping[str, str], create_ids: Mapping[int, str] | None
+                ) -> dict[str, int]:
+    counts = dict.fromkeys(COUNTS, 0)
+    origins = TaskOrigins(log.entries, dict(create_ids or {}))
+    tasks: dict[str, _Task] = {}
+    waiting: list[tuple[int, _Task]] = []   # tasks whose id is not known yet, oldest first
+    guessed: list[int] = []
+
+    def task_of(task_id: str) -> _Task:
+        """The task an id belongs to. An id that nothing settles goes to the
+        call nearest to it in time, the oldest where there are several. That
+        one, and every later id the guess could have taken a call from, is
+        counted as uncertain."""
+        if task_id not in tasks:
+            fits = [w for w in waiting if origins.fits(task_id, w[0])]
+            if not fits:
+                tasks[task_id] = _Task()   # made before this log begins
+                return tasks[task_id]
+            pos, task = min(fits, key=lambda w: origins.apart(task_id, w[0]))
+            waiting.remove((pos, task))
+            task.certain = origins.only_one(task_id, pos, [p for p, _ in waiting] + guessed)
+            if not task.certain:
+                guessed.append(pos)
+            tasks[task_id] = task
+        return tasks[task_id]
+
+    for pos, entry in enumerate(log.entries):
+        method, params = accepted_call(entry)
+        if not method:
+            continue
+        task_id = named_task(method, params)
+        if method in MAKERS:
+            before = task_of(task_id) if task_id else None   # escalated or superseded
+            # control.supersede and escalate.raise describe the task they make
+            new = next((params[k] for k in ("successor_task", "new_task")
+                        if isinstance(params.get(k), dict)), params)
+            given = new.get("input") if isinstance(new.get("input"), dict) else {}
+            task = _Task(
+                kind=str(new.get("kind") or (before.kind if before else "chap_task")),
+                request=str(given.get("request") or (before.request if before else "")),
+                ours=params.get("from") == PARTICIPANT or bool(before and before.ours),
+                session=str(given.get("brevet_task") or (before.session if before else "")))
+            if pos in origins.made:
+                tasks.setdefault(origins.made[pos], task)
+            elif not task.ours:   # Brevet's own tasks never shift the binding of others
+                waiting.append((pos, task))
+            continue
+        if not task_id or params.get("from") == PARTICIPANT:
+            continue
+        task = task_of(task_id)
+        if method in ("task.complete", "review.request"):
+            artefact = params.get("artefact") if params.get("artefact") is not None \
+                else params.get("output")
+            if artefact is not None:
+                task.artefact = artefact
+        elif method in _DECIDE_METHODS and entry.get("seq", 0) > after_seq and not task.ours:
+            _import_decision(ledger, log.workspace, entry, method, params, task_id, task,
+                             family_map, session, matched, imported, counts)
     return counts
 
 
+def _import_decision(ledger: Ledger, workspace: str, entry: dict[str, Any], method: str,
+                     params: dict[str, Any], task_id: str, task: _Task,
+                     family_map: Mapping[str, str], session: _InSession, matched: Counter[str],
+                     imported: set[tuple[Any, Any, Any]], counts: dict[str, int]) -> None:
+    seq, when = entry.get("seq"), entry.get("arrived")
+    if (workspace, seq, when) in imported or task_id in session.linked \
+            or task.session in session.records:
+        counts["duplicates_skipped"] += 1
+        return
+    who = str(params.get("from") or "")
+    if not who.startswith("human:"):
+        counts["not_by_a_person"] += 1
+        return
+    family = family_map.get(task.kind, task.kind)
+    draft = _canon(task.artefact) if task.artefact is not None else ""
+    tags = [str(t) for t in params.get("tags") or []]
+    override: OverrideRecord | None = None
+    if method == "decide.override":
+        diff = params.get("diff") or []
+        final = _apply_patch(task.artefact, diff) if task.artefact is not None else None
+        override = OverrideRecord(
+            task_id="", trace_ref=f"chap:{workspace}#{seq}", participant=who,
+            intent_preserved=bool(params.get("intent_preserved", True)), diff=diff,
+            draft=draft, final=_canon(final) if final is not None else None,
+            rationale=str(params.get("rationale") or ""), tags=[*tags, INGEST_TAG],
+            task_family=family, chap_task_id=task_id)
+    elif method == "decide.reject":   # the person reached a different decision
+        override = OverrideRecord(
+            task_id="", trace_ref=f"chap:{workspace}#{seq}", participant=who,
+            intent_preserved=False, diff=[], draft=draft, final="",
+            rationale=str(params.get("comment") or ""), tags=[*tags, INGEST_TAG, "rejected"],
+            task_family=family, chap_task_id=task_id)
+    if override is not None:
+        key = _fingerprint_key(family, override.draft, override.final)
+        if session.fingerprints[key] > 0:   # the same correction, recorded in-session
+            session.fingerprints[key] -= 1
+            matched[key] += 1
+            counts["duplicates_skipped"] += 1
+            return
+        if session.looks_like(who, when, tags, family):
+            counts["possible_duplicates"] += 1
+    if not task.certain:
+        counts["uncertain"] += 1
+    record = {
+        "task": task.request or f"CHAP task {task_id}", "task_family": family,
+        "agent": "agent:chap-ingest", "agent_version": "n/a", "channel": "chap",
+        "source": "chap", "chap_workspace": workspace, "chap_task_id": task_id,
+        "chap_seq": seq, "decided_at": when}
+    if params.get("via"):
+        record["chap_via"] = str(params["via"])
+    if not task.certain:
+        record["chap_task_kind_uncertain"] = True
+    brevet_task = ledger.append("brevet.task", record)
+    ledger.append("brevet.artefact", {"task_id": brevet_task, "output": draft, "trace_len": 0,
+                                      "trace": []}, refs=[brevet_task])
+    if override is None:   # decide.approve
+        ledger.append("brevet.artefact", {"task_id": brevet_task, "accepted_verbatim": True,
+                                          "comment": str(params.get("comment") or "")},
+                      refs=[brevet_task])
+        counts["approvals"] += 1
+        return
+    override.task_id = brevet_task
+    ledger.append("brevet.override", override.model_dump(), refs=[brevet_task])
+    counts["overrides" if method == "decide.override" else "rejections"] += 1
+
+
 # ------------------------------------------------------------ entry point
+
+_MATCHED_KEY = "__matched__"
+
 
 def ingest(
     source: str,
@@ -406,60 +361,76 @@ def ingest(
     family_map: dict[str, str] | None = None,
     create_ids: Mapping[str, Mapping[int, str]] | None = None,
 ) -> dict[str, Any]:
-    """Ingest CHAP verdicts into the brevet ledger. Returns a summary dict.
+    """Import the decisions of a CHAP audit log. Returns a summary.
 
-    ``source``: JSONL file/dir, ``.db`` SQLite store, or coordinator URL.
-    ``workspace``: required for store/URL sources; inferred for JSONL.
-    ``strict``: fail instead of ingesting when the chain does not verify.
-    ``create_ids``: per workspace, the task id each ``task.create`` entry
-    made, keyed by the entry's ``seq``. CHAP's audit log does not record it,
-    so without it a create is bound to the next task completed (FIFO).
-    """
-    wd = ensure_workdir(workdir)
-    ledger = Ledger(wd / "ledger.jsonl")
-    cursor_path = wd / "chap_cursor.json"
-    cursors: dict[str, Any] = (
-        json.loads(cursor_path.read_text(encoding="utf-8")) if cursor_path.exists() else {})
-    matched: Counter[str] = Counter(cursors.pop(_MATCHED_KEY, None) or {})
-    available = _in_session_fingerprints(ledger) - matched
-    imported = {(e["body"].get("chap_workspace"), e["body"].get("chap_seq"))
-                for e in ledger.read("brevet.task") if e["body"].get("source") == "chap"}
+    ``source`` is a JSONL file or a folder of them, a coordinator's ``.db``
+    store, or a coordinator's URL. ``workspace`` names the CHAP workspace; it is
+    needed for a URL, and for a store that holds several. ``strict`` imports
+    nothing unless every hash in the log checks out. ``family_map`` renames task
+    kinds to task families. ``create_ids`` gives, per CHAP workspace, the task
+    each ``task.create`` made, by the entry's ``seq``, for a caller that knows
+    better than the log does.
 
-    if source.startswith(("http://", "https://")) or source.endswith(".db"):
-        if not workspace:
-            raise ValueError("workspace is required for store/URL sources")
-        coord = _CoordinatorSource(source)
-        chain = "verified" if coord.verify(workspace) else "failed"
-        if chain == "failed" and strict:
-            raise RuntimeError(f"chain verification failed for {workspace}")
-        streams = {workspace: coord.entries(workspace)}
-    else:
-        streams, damaged = _jsonl_sources(Path(source))
-        if workspace:
-            streams = {workspace: streams.get(workspace, [])}
-            damaged &= {workspace}
-        bad = sorted(damaged | {ws for ws, es in streams.items() if not _structural_ok(es)})
-        if bad and strict:
-            raise RuntimeError(f"structural chain check failed: {bad}")
-        chain = "structural" if not bad else "failed"
-
-    summary: dict[str, Any] = {"source": source, "chain": chain,
-                               "workspaces": {}, "overrides": 0,
-                               "approvals": 0, "rejections": 0,
-                               "duplicates_skipped": 0}
-    for ws, entries in streams.items():
-        key = f"{source}::{ws}"
-        counts = _ingest_workspace(ledger, ws, entries,
-                                   cursors.get(key, -1), family_map,
-                                   available=available, matched=matched,
-                                   imported=imported,
-                                   create_ids=(create_ids or {}).get(ws))
-        if entries:
-            cursors[key] = max(e.get("seq", -1) for e in entries)
-        summary["workspaces"][ws] = counts
-        for k in ("overrides", "approvals", "rejections",
-                  "duplicates_skipped"):
-            summary[k] += counts.get(k, 0)
-    cursors[_MATCHED_KEY] = dict(matched)
-    cursor_path.write_text(json.dumps(cursors, indent=2), encoding="utf-8")
+    The summary's ``chain`` says what the check of the log found: ``verified``,
+    ``unhashed`` (the workspace keeps no hash chain), ``failed`` or ``empty``,
+    with a sentence in ``chain_note``."""
+    ws = open_workspace(workdir, create=True)
+    logs = read_logs(source, workspace, keys=ws.workdir / "keys")
+    chain, note = _overall(logs, source)
+    if strict and chain in (FAILED, UNHASHED):
+        raise RuntimeError(f"nothing was imported: {note}")
+    summary: dict[str, Any] = {"source": source, "chain": chain, "chain_note": note,
+                               "workspaces": {}, **dict.fromkeys(COUNTS, 0)}
+    with ws.lock():
+        ledger = ws.ledger()
+        cursor_path = ws.workdir / "chap_cursor.json"
+        cursors: dict[str, Any] = (
+            json.loads(cursor_path.read_text(encoding="utf-8")) if cursor_path.exists() else {})
+        matched: Counter[str] = Counter(cursors.pop(_MATCHED_KEY, None) or {})
+        session = _InSession(ledger, matched)
+        imported = {(b.get("chap_workspace"), b.get("chap_seq"), b.get("decided_at"))
+                    for e in ledger.read("brevet.task")
+                    if (b := e.get("body") or {}).get("source") == "chap"}
+        served = source.startswith(("http://", "https://"))
+        place = source if served else str(absolute(source))
+        for log in logs:
+            key = f"{place}::{log.workspace}"
+            counts = _import_log(
+                ledger, log, _read_up_to(cursors.get(key, cursors.get(
+                    f"{source}::{log.workspace}")), log.entries),
+                session=session, matched=matched, imported=imported,
+                family_map=family_map or {}, create_ids=(create_ids or {}).get(log.workspace))
+            if log.entries:
+                cursors[key] = {k: log.entries[-1].get(k) for k in ("seq", "arrived")}
+            summary["workspaces"][log.workspace] = counts
+            for name in COUNTS:
+                summary[name] += counts[name]
+        cursors[_MATCHED_KEY] = dict(matched)
+        write_atomic(cursor_path, json.dumps(cursors, indent=2))
     return summary
+
+
+def _read_up_to(cursor: Any, entries: list[dict[str, Any]]) -> int:
+    """The number of the last entry an earlier import read, or -1. A log whose
+    entry there is another one was started again from 0."""
+    if isinstance(cursor, int):   # written before 0.5.0
+        cursor = {"seq": cursor}
+    if not isinstance(cursor, dict) or not isinstance(cursor.get("seq"), int):
+        return -1
+    same = next((e for e in entries if e.get("seq") == cursor["seq"]), None)
+    if same is None:
+        newest = entries[-1].get("seq", -1) if entries else -1
+        return cursor["seq"] if isinstance(newest, int) and newest > cursor["seq"] else -1
+    return cursor["seq"] if cursor.get("arrived") in (None, same.get("arrived")) else -1
+
+
+def _overall(logs: list[Log], source: str) -> tuple[str, str]:
+    """The result of the check over every log read, the worst first."""
+    if not logs:
+        return EMPTY, f"there is no CHAP log at {source} yet"
+    for state in (FAILED, UNHASHED, EMPTY, VERIFIED):
+        found = [log for log in logs if log.chain == state]
+        if found:
+            names = "" if len(logs) == 1 else f"{', '.join(log.workspace for log in found)}: "
+            return state, names + found[0].note
+    return EMPTY, ""

@@ -15,7 +15,8 @@ def test_empty_directory_yields_empty_summary(tmp_path):
     empty = tmp_path / "sink"
     empty.mkdir()
     summary = ingest(str(empty), workdir=tmp_path / ".brevet")
-    assert summary["workspaces"] == {} and summary["chain"] == "structural"
+    assert summary["workspaces"] == {} and summary["chain"] == "empty"
+    assert "no CHAP log at" in summary["chain_note"]
 
 
 def test_missing_path_is_not_a_strict_failure(tmp_path):

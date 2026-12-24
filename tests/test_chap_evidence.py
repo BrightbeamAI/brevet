@@ -5,19 +5,19 @@ import json
 
 import pytest
 
-from brevet.chap_evidence import INGEST_TAG, _apply_patch, _structural_ok, ingest
+from brevet.chap_evidence import INGEST_TAG, _apply_patch, ingest
+from brevet.chap_log import check_chain
 from brevet.delta import load_overrides
 from brevet.ledger import Ledger
+from tests.chap_support import link, write_log
 
-GENESIS = "sha256:" + "0" * 64
 WS = "wsp_test"
 
 
-def _entry(seq: int, method: str, params: dict, prev: str = GENESIS) -> dict:
+def _entry(seq: int, method: str, params: dict) -> dict:
     return {"seq": seq, "arrived": f"2026-08-13T16:00:{seq:02d}.000Z",
             "envelope": {"jsonrpc": "2.0", "id": f"mcp-{seq}",
-                         "method": method, "params": {"workspace": WS, **params}},
-            "prev_hash": prev if seq == 0 else f"sha256:{seq:064x}"}
+                         "method": method, "params": {"workspace": WS, **params}}}
 
 
 ARTEFACT = {"title": "Client email", "kind": "write_email",
@@ -25,7 +25,7 @@ ARTEFACT = {"title": "Client email", "kind": "write_email",
 
 
 def _chain(decide: dict) -> list[dict]:
-    return [
+    return link([
         _entry(0, "workspace.create", {"profiles": ["core/1.0"]}),
         _entry(1, "participant.join", {"from": "human:a@b.com", "type": "human"}),
         _entry(2, "task.create", {"from": "human:a@b.com", "kind": "write_email",
@@ -37,13 +37,11 @@ def _chain(decide: dict) -> list[dict]:
                                      "artefact": ARTEFACT}),
         _entry(5, decide["method"], {"from": "human:a@b.com",
                                      "task_id": "tsk_1", **decide["params"]}),
-    ]
+    ])
 
 
 def _write_sink(tmp_path, entries):
-    sink = tmp_path / f"audit-{WS}.jsonl"
-    sink.write_text("".join(json.dumps(e) + "\n" for e in entries))
-    return sink
+    return write_log(tmp_path / f"audit-{WS}.jsonl", entries)
 
 
 def test_override_carried_verbatim_and_patched(tmp_path):
@@ -53,7 +51,7 @@ def test_override_carried_verbatim_and_patched(tmp_path):
         "params": {"diff": diff, "rationale": "too casual",
                    "tags": ["tone-formal"], "intent_preserved": True}}))
     summary = ingest(str(sink), workdir=tmp_path / ".brevet")
-    assert summary["overrides"] == 1 and summary["chain"] == "structural"
+    assert summary["overrides"] == 1 and summary["chain"] == "verified"
 
     ovs = load_overrides(Ledger(tmp_path / ".brevet" / "ledger.jsonl"))
     assert len(ovs) == 1
@@ -116,8 +114,8 @@ def test_strict_rejects_broken_genesis(tmp_path):
     entries = _chain({"method": "decide.approve", "params": {}})
     entries[0]["prev_hash"] = "sha256:" + "f" * 64  # not genesis
     sink = _write_sink(tmp_path, entries)
-    assert not _structural_ok(entries)
-    with pytest.raises(RuntimeError):
+    assert check_chain(entries)[0] == "failed"
+    with pytest.raises(RuntimeError, match="nothing was imported"):
         ingest(str(sink), workdir=tmp_path / ".brevet", strict=True)
 
 
@@ -127,8 +125,7 @@ def test_directory_of_sinks_and_workspace_filter(tmp_path):
     other = _chain({"method": "decide.approve", "params": {}})
     for e in other:
         e["envelope"]["params"]["workspace"] = "wsp_other"
-    (tmp_path / "audit-wsp_other.jsonl").write_text(
-        "".join(json.dumps(e) + "\n" for e in other))
+    write_log(tmp_path / "audit-wsp_other.jsonl", link(other))
 
     all_ws = ingest(str(tmp_path), workdir=tmp_path / ".brevet")
     assert set(all_ws["workspaces"]) == {WS, "wsp_other"}
@@ -141,7 +138,14 @@ def test_apply_patch_semantics():
     assert _apply_patch(doc, [{"op": "replace", "path": "/a/b", "value": 2}])["a"]["b"] == 2
     assert _apply_patch(doc, [{"op": "add", "path": "/xs/-", "value": 3}])["xs"] == [1, 2, 3]
     assert "a" not in _apply_patch(doc, [{"op": "remove", "path": "/a"}])
-    assert _apply_patch(doc, [{"op": "move", "path": "/a"}]) is None  # unsupported -> verbatim diff only
+    assert _apply_patch(doc, [{"op": "move", "from": "/a/b", "path": "/c"}]) == {
+        "a": {}, "xs": [1, 2], "c": 1}
+    assert _apply_patch(doc, [{"op": "test", "path": "/a/b", "value": 1},
+                              {"op": "copy", "from": "/xs", "path": "/ys"}])["ys"] == [1, 2]
+    assert _apply_patch(doc, [{"op": "replace", "path": "", "value": "all new"}]) == "all new"
+    for bad in ({"op": "test", "path": "/a/b", "value": 2}, {"op": "move", "path": "/a"},
+                {"op": "replace", "path": "/missing", "value": 1}):
+        assert _apply_patch(doc, [bad]) is None   # the diff alone is kept
     assert doc == {"a": {"b": 1}, "xs": [1, 2]}  # input never mutated
 
 
@@ -208,7 +212,7 @@ def test_identical_corrections_on_different_chap_tasks_all_count(tmp_path):
                                                 "intent_preserved": True}),
         ]
         seq += 3
-    sink = _write_sink(tmp_path, entries)
+    sink = _write_sink(tmp_path, link(entries))
     out = ingest(str(sink), workdir=tmp_path / ".brevet")
     assert out["overrides"] == 3 and out["duplicates_skipped"] == 0
 
@@ -216,16 +220,20 @@ def test_identical_corrections_on_different_chap_tasks_all_count(tmp_path):
 def test_damaged_line_marks_the_chain_failed_but_ingests_the_rest(tmp_path):
     sink = _write_sink(tmp_path, _chain({"method": "decide.approve", "params": {}}))
     with sink.open("a") as f:
-        f.write('{"seq": 6, "envelope": {"method": "decide.ove')  # half-written line
+        f.write('{"seq": 6, "envelope": {"method": "decide.ove')  # still being synced
     out = ingest(str(sink), workdir=tmp_path / ".brevet")
-    assert out["chain"] == "failed" and out["approvals"] == 1
+    assert out["chain"] == "verified" and out["approvals"] == 1
+    with sink.open("a") as f:
+        f.write('\n')
+    out = ingest(str(sink), workdir=tmp_path / ".brevet1")
+    assert out["chain"] == "failed" and out["approvals"] == 1 and "damaged" in out["chain_note"]
     with pytest.raises(RuntimeError):
         ingest(str(sink), workdir=tmp_path / ".brevet2", strict=True)
 
 
-def test_structural_check_requires_contiguous_seq():
-    entries = [_entry(0, "workspace.create", {}), _entry(1, "x", {}), _entry(7, "y", {})]
-    assert not _structural_ok(entries)
+def test_missing_entries_break_the_chain():
+    entries = link([_entry(0, "workspace.create", {}), _entry(1, "x", {}), _entry(7, "y", {})])
+    assert check_chain(entries) == ("failed", "entries are missing after entry 1")
 
 
 def test_missing_store_path_is_an_error_not_an_empty_store(tmp_path):
@@ -239,6 +247,6 @@ def test_a_sink_appended_to_twice_is_read_once(tmp_path):
                     "params": {"diff": [], "rationale": "r", "tags": ["tone-formal"]}})
     sink = _write_sink(tmp_path, chain + chain)  # the whole log relayed a second time
     summary = ingest(str(sink), workdir=tmp_path / ".brevet")
-    assert summary["chain"] == "structural" and summary["overrides"] == 1
+    assert summary["chain"] == "verified" and summary["overrides"] == 1
     ov = load_overrides(Ledger(tmp_path / ".brevet" / "ledger.jsonl"))[0]
     assert ov.task_family == "write_email"
